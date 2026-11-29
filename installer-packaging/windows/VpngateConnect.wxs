@@ -25,8 +25,12 @@
     </Feature>
 
     <UI>
-      <ProgressText Action="InstallClient" Template="[1]">Installing VPN Gate Connect client</ProgressText>
-      <ProgressText Action="UninstallClient" Template="[1]">Removing VPN Gate Connect client</ProgressText>
+      <ProgressText Action="InstallClient"
+                    Message="Installing VPN Gate Connect client"
+                    Template="[1]" />
+      <ProgressText Action="UninstallClient"
+                    Message="Removing VPN Gate Connect client"
+                    Template="[1]" />
     </UI>
 
     <Component Id="InstallerShortcutComponent"

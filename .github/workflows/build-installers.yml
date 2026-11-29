@@ -62,8 +62,18 @@ jobs:
           python3 -m py_compile installer-packaging/windows/generate-payload-wxs.py
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
-          ET.parse('installer-packaging/windows/VpngateConnect.wxs')
-          print('WiX source XML parsed successfully')
+          root = ET.parse('installer-packaging/windows/VpngateConnect.wxs').getroot()
+          wix = '{http://wixtoolset.org/schemas/v4/wxs}'
+          progress = root.findall(f'.//{wix}ProgressText')
+          actions = {item.get('Action') for item in progress}
+          if not {'InstallClient', 'UninstallClient'}.issubset(actions):
+              raise SystemExit('WiX source is missing install/uninstall progress text.')
+          for item in progress:
+              if (item.text or '').strip():
+                  raise SystemExit('WiX v4 ProgressText must use the Message attribute, not inner text.')
+              if not item.get('Message') or not item.get('Template'):
+                  raise SystemExit('WiX ProgressText requires Message and Template attributes.')
+          print('WiX source XML and ProgressText authoring validated')
           PY
           bash -n installer-packaging/linux/create-run-installer.sh
           sh -n installer-packaging/macos/postinstall
