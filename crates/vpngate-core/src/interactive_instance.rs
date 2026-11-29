@@ -121,13 +121,8 @@ mod tests {
 
     #[test]
     fn allows_only_one_live_frontend_and_releases_after_drop() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let cache =
-            std::env::temp_dir().join(format!("vpngate-instance-{}-{nonce}", std::process::id()));
-        let paths = AppPaths::with_base_dir(cache.clone());
+        let cache = tempfile::tempdir().expect("temporary cache directory");
+        let paths = AppPaths::with_base_dir(cache.path().to_path_buf());
 
         let first = acquire_interactive_instance(&paths).expect("first frontend acquires lock");
         assert!(matches!(
@@ -138,22 +133,14 @@ mod tests {
         drop(first);
         let second = acquire_interactive_instance(&paths).expect("lock is released on drop");
         drop(second);
-        std::fs::remove_dir_all(cache).expect("temporary cache cleanup");
     }
 
     #[test]
     fn different_cache_overrides_still_share_the_default_slot() {
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let root = std::env::temp_dir().join(format!(
-            "vpngate-custom-cache-instance-{}-{nonce}",
-            std::process::id()
-        ));
-        let default_cache = root.join("default");
-        let first_paths = AppPaths::with_base_dir(root.join("custom-a"));
-        let second_paths = AppPaths::with_base_dir(root.join("custom-b"));
+        let root = tempfile::tempdir().expect("temporary cache root");
+        let default_cache = root.path().join("default");
+        let first_paths = AppPaths::with_base_dir(root.path().join("custom-a"));
+        let second_paths = AppPaths::with_base_dir(root.path().join("custom-b"));
 
         let first = acquire_interactive_instances(&first_paths, &default_cache)
             .expect("first frontend acquires default and custom cache locks");
@@ -162,10 +149,25 @@ mod tests {
             Err(InteractiveInstanceError::AlreadyRunning)
         ));
         drop(first);
-        let second = acquire_interactive_instances(&second_paths, &default_cache)
-            .expect("second cache can start after the first frontend exits");
+        let second = match acquire_interactive_instances(&second_paths, &default_cache) {
+            Ok(guards) => guards,
+            Err(error) => {
+                let default_probe =
+                    acquire_interactive_instance(&AppPaths::with_base_dir(default_cache.clone()))
+                        .map(|_| "available".to_owned())
+                        .unwrap_or_else(|probe_error| format!("blocked: {probe_error}"));
+                let custom_probe = acquire_interactive_instance(&second_paths)
+                    .map(|_| "available".to_owned())
+                    .unwrap_or_else(|probe_error| format!("blocked: {probe_error}"));
+                panic!(
+                    "second cache could not start after the first frontend exited: {error}; \
+                     default lock probe: {default_probe}; custom lock probe: {custom_probe}; \
+                     test root: {}",
+                    root.path().display()
+                );
+            }
+        };
         drop(second);
-        std::fs::remove_dir_all(root).expect("temporary cache cleanup");
     }
 
     #[test]
@@ -184,22 +186,15 @@ mod tests {
     fn frontend_lock_blocks_a_separate_process() {
         use std::process::Command;
 
-        let nonce = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .expect("system clock")
-            .as_nanos();
-        let cache = std::env::temp_dir().join(format!(
-            "vpngate-cross-process-instance-{}-{nonce}",
-            std::process::id()
-        ));
-        let paths = AppPaths::with_base_dir(cache.clone());
+        let cache = tempfile::tempdir().expect("temporary cache directory");
+        let paths = AppPaths::with_base_dir(cache.path().to_path_buf());
         let guard = acquire_interactive_instance(&paths).expect("parent frontend lock");
         let child = Command::new(std::env::current_exe().expect("test executable path"))
             .args([
                 "--exact",
                 "interactive_instance::tests::child_process_cannot_acquire_parent_frontend_lock",
             ])
-            .env("VPNGATE_TEST_INSTANCE_CACHE", &cache)
+            .env("VPNGATE_TEST_INSTANCE_CACHE", cache.path())
             .output()
             .expect("spawn child lock probe");
         assert!(
@@ -208,6 +203,5 @@ mod tests {
             String::from_utf8_lossy(&child.stderr)
         );
         drop(guard);
-        std::fs::remove_dir_all(cache).expect("temporary cache cleanup");
     }
 }
