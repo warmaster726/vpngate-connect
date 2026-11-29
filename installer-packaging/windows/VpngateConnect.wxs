@@ -24,6 +24,11 @@
       <ComponentRef Id="InstallerShortcutComponent" />
     </Feature>
 
+    <UI>
+      <ProgressText Action="InstallClient" Template="[1]">Installing VPN Gate Connect client</ProgressText>
+      <ProgressText Action="UninstallClient" Template="[1]">Removing VPN Gate Connect client</ProgressText>
+    </UI>
+
     <Component Id="InstallerShortcutComponent"
                Directory="InstallerProgramMenuFolder"
                Guid="273a6eaa-9ae9-5771-bfab-8e516cd6274a">
@@ -45,20 +50,40 @@
       documentation. The installer downloads and builds the VPN Gate client source on the target
       machine; no compiled VPN Gate Connect client binary is embedded in this MSI.
     -->
+    <Binary Id="InstallerActionBinary" SourceFile="$(var.MsiCaPath)" />
+    <CustomAction Id="ReserveClientProgress"
+                  BinaryRef="InstallerActionBinary"
+                  DllEntry="ReserveClientProgress"
+                  Execute="immediate"
+                  Return="check" />
     <CustomAction Id="InstallClient"
-                  FileRef="InstallerExecutable"
-                  ExeCommand="install --user-only --yes --skip-openvpn --remove-toolchain"
+                  BinaryRef="InstallerActionBinary"
+                  DllEntry="InstallClient"
                   Execute="deferred"
                   Impersonate="yes"
                   Return="check" />
     <CustomAction Id="UninstallClient"
-                  FileRef="InstallerExecutable"
-                  ExeCommand="uninstall --user-only --yes --skip-openvpn"
+                  BinaryRef="InstallerActionBinary"
+                  DllEntry="UninstallClient"
                   Execute="deferred"
                   Impersonate="yes"
                   Return="check" />
 
+    <!-- Deferred custom actions receive their EXE path and arguments as CustomActionData. -->
+    <SetProperty Id="InstallClient"
+                 Value="[INSTALLDIR]vpngate-installer.exe|install|--user-only|--yes|--skip-openvpn|--remove-toolchain"
+                 Before="InstallClient"
+                 Sequence="execute" />
+    <SetProperty Id="UninstallClient"
+                 Value="[INSTALLDIR]vpngate-installer.exe|uninstall|--user-only|--yes|--skip-openvpn"
+                 Before="UninstallClient"
+                 Sequence="execute" />
+
     <InstallExecuteSequence>
+      <!-- Reserve ticks during script generation for the deferred client actions. -->
+      <Custom Action="ReserveClientProgress"
+              After="InstallInitialize"
+              Condition="NOT Installed OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)" />
       <Custom Action="InstallClient" After="InstallFiles" Condition="NOT Installed" />
       <Custom Action="UninstallClient" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>

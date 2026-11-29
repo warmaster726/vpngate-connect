@@ -4,6 +4,7 @@ members = [
     "crates/vpngate-core",
     "crates/vpngate-cli",
     "crates/vpngate-installer",
+    "crates/vpngate-installer-msi-ca",
 ]
 exclude = ["web"]
 

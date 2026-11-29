@@ -1,0 +1,16 @@
+[package]
+name = "vpngate-installer-msi-ca"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Hidden Windows Installer custom action for VPN Gate Connect"
+publish = false
+
+[lib]
+name = "vpngate_installer_msi_ca"
+crate-type = ["cdylib", "rlib"]
+
+[lints]
+workspace = true

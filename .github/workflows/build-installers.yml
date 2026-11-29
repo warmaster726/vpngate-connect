@@ -1,4 +1,4 @@
-name: Build platform installers
+name: Validate and build platform installers
 
 on:
   workflow_dispatch:
@@ -32,7 +32,44 @@ permissions:
   contents: read
 
 jobs:
+  validate:
+    name: Preflight Rust and installer authoring
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install stable Rust and Windows cross-check target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Check installer formatting
+        run: |
+          cargo fmt --package vpngate-installer -- --check
+          cargo fmt --package vpngate-installer-msi-ca -- --check
+
+      - name: Run installer unit tests
+        run: |
+          CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer
+          cargo test --locked -p vpngate-installer-msi-ca
+
+      - name: Check Windows MSI custom-action code
+        run: cargo check --locked --target x86_64-pc-windows-msvc -p vpngate-installer-msi-ca --all-targets
+
+      - name: Validate installer authoring inputs
+        run: |
+          python3 -m py_compile installer-packaging/windows/generate-payload-wxs.py
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          ET.parse('installer-packaging/windows/VpngateConnect.wxs')
+          print('WiX source XML parsed successfully')
+          PY
+          bash -n installer-packaging/linux/create-run-installer.sh
+          sh -n installer-packaging/macos/postinstall
+
   windows-x64:
+    needs: validate
     name: Windows x64 MSI
     runs-on: windows-2022
     steps:
@@ -48,10 +85,20 @@ jobs:
         uses: dtolnay/rust-toolchain@stable
 
       - name: Check Rust formatting
-        run: cargo fmt --package vpngate-installer -- --check
+        shell: pwsh
+        run: |
+          cargo fmt --package vpngate-installer -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'Installer formatting check failed.' }
+          cargo fmt --package vpngate-installer-msi-ca -- --check
+          if ($LASTEXITCODE -ne 0) { throw 'MSI custom action formatting check failed.' }
 
       - name: Run installer tests
-        run: cargo test --locked -p vpngate-installer
+        shell: pwsh
+        run: |
+          cargo test --locked -p vpngate-installer
+          if ($LASTEXITCODE -ne 0) { throw 'Installer tests failed.' }
+          cargo test --locked -p vpngate-installer-msi-ca
+          if ($LASTEXITCODE -ne 0) { throw 'MSI custom action tests failed.' }
 
       - name: Build Windows installer CLI
         shell: pwsh
@@ -63,12 +110,15 @@ jobs:
           cargo build --locked --release --package vpngate-installer --bin vpngate-installer-gui `
             --features gui-subsystem --target $target
           if ($LASTEXITCODE -ne 0) { throw "Installer GUI build failed with exit code $LASTEXITCODE" }
+          cargo build --locked --release --package vpngate-installer-msi-ca --target $target
+          if ($LASTEXITCODE -ne 0) { throw "MSI custom action DLL build failed with exit code $LASTEXITCODE" }
 
           $release = Join-Path $PWD "target/$target/release"
           $cli = Join-Path $release 'vpngate-installer.exe'
           $gui = Join-Path $release 'vpngate-installer-gui.exe'
-          foreach ($binary in @($cli, $gui)) {
-            if (-not (Test-Path -LiteralPath $binary)) { throw "Missing Rust installer executable: $binary" }
+          $msiCa = Join-Path $release 'vpngate_installer_msi_ca.dll'
+          foreach ($binary in @($cli, $gui, $msiCa)) {
+            if (-not (Test-Path -LiteralPath $binary)) { throw "Missing Rust installer executable or MSI custom action DLL: $binary" }
           }
           & $cli --version
           if ($LASTEXITCODE -ne 0) { throw 'Installer CLI --version smoke test failed.' }
@@ -117,6 +167,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $msiCa = Join-Path $PWD "target/$target/release/vpngate_installer_msi_ca.dll"
+          if (-not (Test-Path -LiteralPath $msiCa)) { throw "Missing Rust MSI custom action DLL: $msiCa" }
           # WiX 7 adds a mandatory EULA acceptance; keep the MSI toolchain on WiX 6.
           dotnet tool install --global wix --version '6.*'
           if ($LASTEXITCODE -ne 0) { throw 'Could not install the latest WiX 6.x Toolset.' }
@@ -131,6 +184,7 @@ jobs:
             (Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'),
             '-arch', 'x64',
             '-d', "ProductVersion=$productVersion",
+            '-d', "MsiCaPath=$msiCa",
             '-o', $msi
           )
           & $wix @wixArgs
@@ -147,6 +201,7 @@ jobs:
           retention-days: 14
 
   linux-x64:
+    needs: validate
     name: Linux x64 self-extracting installer
     runs-on: ubuntu-24.04
     steps:
@@ -260,6 +315,7 @@ jobs:
           retention-days: 14
 
   macos:
+    needs: validate
     name: macOS ${{ matrix.arch }} package
     runs-on: ${{ matrix.runner }}
     strategy:
