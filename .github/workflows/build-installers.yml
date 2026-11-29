@@ -223,6 +223,18 @@ jobs:
             -SourceRoot (Get-Location).Path `
             -TempDirectory $env:RUNNER_TEMP
 
+      - name: Upload Windows MSI smoke-test diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-installer-windows-msi-smoke-diagnostics
+          path: |
+            ${{ runner.temp }}/vpngate-installer-msi-smoke-*.log
+            ${{ runner.temp }}/vpngate-installer-windows-x64-smoke.msi
+            ${{ runner.temp }}/vpngate-installer.log
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload Windows MSI without an outer artifact ZIP
         uses: actions/upload-artifact@v7
         with:

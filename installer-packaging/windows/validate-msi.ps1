@@ -157,21 +157,52 @@ Build-SmokeMsi -OutputPath $smokeMsi `
     -UninstallArguments $uninstallArguments
 
 $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
+if (-not (Test-Path -LiteralPath $msiexec -PathType Leaf)) {
+    throw "Windows Installer executable was not found: $msiexec"
+}
 $installLog = Join-Path $TempDirectory 'vpngate-installer-msi-smoke-install.log'
 $uninstallLog = Join-Path $TempDirectory 'vpngate-installer-msi-smoke-uninstall.log'
 $installedCli = Join-Path $env:LOCALAPPDATA 'VPN Gate Connect\Installer\vpngate-installer.exe'
+
+function Invoke-SilentMsi {
+    param(
+        [Parameter(Mandatory = $true)] [ValidateSet('install', 'uninstall')] [string]$Action,
+        [Parameter(Mandatory = $true)] [string]$PackagePath,
+        [Parameter(Mandatory = $true)] [string]$LogPath
+    )
+
+    $verb = if ($Action -eq 'install') { '/i' } else { '/x' }
+    $argumentLine = "$verb `"$PackagePath`" /qn /norestart /L*V! `"$LogPath`""
+    $logDirectory = Split-Path -Parent $LogPath
+    New-Item -ItemType Directory -Path $logDirectory -Force | Out-Null
+    Remove-Item -LiteralPath $LogPath -Force -ErrorAction SilentlyContinue
+    Write-Host "Running silent MSI $Action smoke test."
+    $process = Start-Process -FilePath $msiexec -ArgumentList $argumentLine `
+        -NoNewWindow -Wait -PassThru
+    Write-Host "msiexec $Action exit code: $($process.ExitCode); verbose log: $LogPath"
+    $logExists = Test-Path -LiteralPath $LogPath -PathType Leaf
+    return [pscustomobject]@{
+        ExitCode = $process.ExitCode
+        LogExists = $logExists
+        LogPath = $LogPath
+        ArgumentLine = $argumentLine
+    }
+}
 if (Test-Path -LiteralPath $installedCli) {
     throw "MSI smoke-test target already exists; refusing to overwrite it: $installedCli"
 }
 
 $installed = $false
 try {
-    & $msiexec /i $smokeMsi /qn /norestart /L*V $installLog
-    $installExitCode = $LASTEXITCODE
+    $installResult = Invoke-SilentMsi -Action install -PackagePath $smokeMsi -LogPath $installLog
+    $installExitCode = [int]$installResult.ExitCode
     if ($installExitCode -ne 0) {
-        throw "MSI install smoke test failed with exit code $installExitCode. See $installLog"
+        throw "MSI install smoke test failed with exit code $installExitCode. Log exists: $($installResult.LogExists). See $installLog"
     }
     $installed = $true
+    if (-not $installResult.LogExists) {
+        throw "MSI install returned success but created no verbose log at $installLog. Command line: $($installResult.ArgumentLine)"
+    }
 
     $installText = [System.IO.File]::ReadAllText($installLog)
     if ($installText -notmatch '\[MSI\] Running installer CLI action: install ') {
@@ -184,12 +215,15 @@ try {
         throw "MSI install succeeded but did not place the CLI at its deferred-action path: $installedCli"
     }
 
-    & $msiexec /x $smokeMsi /qn /norestart /L*V $uninstallLog
-    $uninstallExitCode = $LASTEXITCODE
+    $uninstallResult = Invoke-SilentMsi -Action uninstall -PackagePath $smokeMsi -LogPath $uninstallLog
+    $uninstallExitCode = [int]$uninstallResult.ExitCode
     if ($uninstallExitCode -ne 0) {
-        throw "MSI uninstall smoke test failed with exit code $uninstallExitCode. See $uninstallLog"
+        throw "MSI uninstall smoke test failed with exit code $uninstallExitCode. Log exists: $($uninstallResult.LogExists). See $uninstallLog"
     }
     $installed = $false
+    if (-not $uninstallResult.LogExists) {
+        throw "MSI uninstall returned success but created no verbose log at $uninstallLog. Command line: $($uninstallResult.ArgumentLine)"
+    }
 
     $uninstallText = [System.IO.File]::ReadAllText($uninstallLog)
     if ($uninstallText -notmatch '\[MSI\] Running installer CLI action: uninstall ') {
@@ -204,9 +238,14 @@ try {
 }
 finally {
     if ($installed) {
-        & $msiexec /x $smokeMsi /qn /norestart /L*V $uninstallLog
-        if ($LASTEXITCODE -ne 0) {
-            Write-Warning "Could not clean up the MSI smoke-test product. See $uninstallLog"
+        try {
+            $cleanupResult = Invoke-SilentMsi -Action uninstall -PackagePath $smokeMsi -LogPath $uninstallLog
+            if ($cleanupResult.ExitCode -ne 0) {
+                Write-Warning "Could not clean up the MSI smoke-test product (exit $($cleanupResult.ExitCode)). See $uninstallLog"
+            }
+        }
+        catch {
+            Write-Warning "Could not clean up the MSI smoke-test product: $_"
         }
     }
 }
