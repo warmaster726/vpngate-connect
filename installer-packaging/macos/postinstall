@@ -66,5 +66,8 @@ fi
 if [ "${VPNGATE_SKIP_OPENVPN:-0}" = "1" ]; then
   set -- "$@" --skip-openvpn
 fi
+if [ "${VPNGATE_SKIP_DEPS:-0}" = "1" ]; then
+  set -- "$@" --skip-deps
+fi
 
 "$HELPER" "$@"

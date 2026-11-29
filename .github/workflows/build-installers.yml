@@ -585,9 +585,42 @@ jobs:
           fi
 
           smoke_prefix="$RUNNER_TEMP/vpngate-client-smoke-${{ matrix.arch }}"
-          sudo env VPNGATE_CLIENT_PACKAGE="$client_archive" \
-            VPNGATE_CLIENT_PREFIX="$smoke_prefix" VPNGATE_SKIP_OPENVPN=1 \
-            /usr/sbin/installer -pkg "$package" -target /
+          smoke_scripts="$RUNNER_TEMP/vpngate-installer-macos-smoke-scripts"
+          smoke_postinstall="$smoke_scripts/postinstall"
+          mkdir -p "$smoke_scripts"
+          # PackageKit may not preserve environment overrides supplied to /usr/sbin/installer.
+          # Bake the CI-only archive and prefix into a separate smoke-package script; the
+          # production package above keeps the unmodified postinstall script.
+          python3 - "$client_archive" "$smoke_prefix" "$smoke_postinstall" <<'PY'
+          import shlex
+          import sys
+          from pathlib import Path
+          archive, prefix, output = sys.argv[1:]
+          source = Path('installer-packaging/macos/postinstall').read_text()
+          lines = source.splitlines(keepends=True)
+          if not lines or not lines[0].startswith('#!'):
+              raise SystemExit('postinstall script is missing its shebang')
+          ci_overrides = chr(10).join((
+              f'export VPNGATE_CLIENT_PACKAGE={shlex.quote(archive)}',
+              f'export VPNGATE_CLIENT_PREFIX={shlex.quote(prefix)}',
+              'export VPNGATE_SKIP_OPENVPN=1',
+              'export VPNGATE_SKIP_DEPS=1',
+          )) + chr(10)
+          Path(output).write_text(lines[0] + ci_overrides + ''.join(lines[1:]))
+          PY
+          chmod 0755 "$smoke_postinstall"
+          /bin/sh -n "$smoke_postinstall"
+          smoke_package="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}-smoke.pkg"
+          pkgbuild \
+            --root "$stage" \
+            --scripts "$smoke_scripts" \
+            --identifier "net.vpngate.connect.installer.smoke.${{ matrix.arch }}" \
+            --version "$desktop_version" \
+            --install-location / \
+            --ownership recommended \
+            "$smoke_package"
+          test -s "$smoke_package"
+          sudo /usr/sbin/installer -verboseR -dumplog -pkg "$smoke_package" -target /
           helper="/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer"
           test -x "$helper"
           test -x "$smoke_prefix/bin/vpngate"

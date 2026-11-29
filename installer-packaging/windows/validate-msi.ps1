@@ -114,8 +114,8 @@ if ($installActionTarget -notmatch '^\[INSTALLDIR\]vpngate-installer\.exe\|') {
     throw "InstallClient does not launch the CLI from INSTALLDIR: $installActionTarget"
 }
 $embeddedClientFiles = @(
-    Get-MsiStringColumn -Database $database `
-        -Query 'SELECT `FileName` FROM `File` WHERE `FileName` LIKE ''%vpngate.exe'' OR `FileName` LIKE ''%vpngate-gui.exe'''
+    Get-MsiStringColumn -Database $database -Query 'SELECT `FileName` FROM `File`' |
+        Where-Object { $_ -match '(?i)(?:^|\|)vpngate(?:-gui)?\.exe$' }
 )
 if ($embeddedClientFiles.Count -gt 0) {
     throw "The production MSI unexpectedly embeds prebuilt client binaries: $($embeddedClientFiles -join ', ')"
