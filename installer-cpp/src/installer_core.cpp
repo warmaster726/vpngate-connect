@@ -1527,7 +1527,7 @@ Result install(const QString &sourceRoot, const QString &prefix, const Options &
             return result;
         }
     }
-    if (options.validateNativeArtifacts && (!options.dryRun || options.noBuild)) {
+    if (options.validateNativeArtifacts && !options.dryRun) {
         for (const PlannedFile &file : files) {
             if (!file.executable || file.generated) {
                 continue;
