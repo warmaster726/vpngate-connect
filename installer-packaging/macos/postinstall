@@ -1,5 +1,5 @@
 #!/bin/sh
-# pkgbuild postinstall: fetch and build the Rust VPN Gate client from source.
+# pkgbuild postinstall: fetch and install the version-matched prebuilt VPN Gate client archive.
 set -eu
 
 TARGET_VOLUME=${3:-/}
@@ -45,12 +45,25 @@ case "$CONSOLE_USER" in
     ;;
 esac
 
-set -- install --yes --remove-toolchain
+set -- install --yes
+
+# CI can pass a locally built package and isolated prefix to exercise the package's postinstall
+# end-to-end before the GitHub Release exists. Normal installs leave these overrides unset.
+if [ -n "${VPNGATE_CLIENT_PACKAGE:-}" ]; then
+  set -- "$@" --client-package "$VPNGATE_CLIENT_PACKAGE"
+fi
+if [ -n "${VPNGATE_CLIENT_PREFIX:-}" ]; then
+  set -- "$@" --prefix "$VPNGATE_CLIENT_PREFIX" --user-only
+fi
+
 if [ -n "$TARGET_HOME" ]; then
   set -- "$@" --target-home "$TARGET_HOME"
   export SUDO_USER="$CONSOLE_USER"
 else
   # Homebrew refuses to run as root on unattended/no-console package installs.
+  set -- "$@" --skip-openvpn
+fi
+if [ "${VPNGATE_SKIP_OPENVPN:-0}" = "1" ]; then
   set -- "$@" --skip-openvpn
 fi
 

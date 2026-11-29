@@ -52,8 +52,8 @@
 
     <!--
       The generated fragment contains only the Rust installer CLI and GUI, its license, and
-      documentation. The installer downloads and builds the VPN Gate client source on the target
-      machine; no compiled VPN Gate Connect client binary is embedded in this MSI.
+      documentation. The installer downloads the version-matched prebuilt VPN Gate client package
+      from GitHub Releases; no client source is compiled on the target machine.
     -->
     <Binary Id="InstallerActionBinary" SourceFile="$(var.MsiCaPath)" />
     <CustomAction Id="ReserveClientProgress"

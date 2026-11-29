@@ -7,9 +7,8 @@ use anyhow::{Context, Result, bail, ensure};
 use tempfile::TempDir;
 
 use crate::cli::{CommonArgs, InstallArgs, UninstallArgs, VerifyArgs};
+use crate::client_package;
 use crate::host;
-use crate::source::resolve_checkout;
-use crate::toolchain::{BuildToolchain, prepare as prepare_toolchain};
 use crate::transaction::{
     PlannedFile, install_plan, manifest_relative_path, uninstall as uninstall_files, verify_install,
 };
@@ -25,49 +24,44 @@ where
             "installation changes require explicit confirmation; pass --yes or use the installer GUI"
         );
     }
-    ensure!(
-        !(options.keep_toolchain && options.remove_toolchain),
-        "--keep-toolchain and --remove-toolchain cannot be used together"
-    );
     validate_host()?;
     let prefix = install_prefix(options)?;
     validate_prefix_scope(&prefix, !options.user_only)?;
     report(format!("[info] Install prefix: {}", prefix.display()));
 
     let work = create_work_directory(options.cache_dir.as_deref())?;
-    let source_root = resolve_checkout(
-        options.source.as_deref(),
-        &options.repo,
-        &options.branch,
-        work.path(),
-        report,
-    )?;
-    let mut host_session = host::prepare_install(options, &prefix, report)?;
-    let install_result = (|| {
-        if options.dry_run {
-            report("[plan] Would build vpngate and vpngate-gui from the downloaded Rust source using the native toolchain.".to_string());
-            report("[dry-run] Source checks passed; no compiler was installed and no client binary was built.".to_string());
-            return Ok(());
-        }
-        let binaries = build_client(&source_root, work.path(), options, report)?;
-        let planned = create_plan(&source_root, &binaries, &prefix)?;
-        let manifest = manifest_relative_path(&prefix);
-        if options.dry_run {
-            report(
-                "[plan] The Rust client build and install files are ready for validation."
-                    .to_string(),
-            );
-        }
-        install_plan(&prefix, manifest, &planned, false, options.dry_run, report)
-    })();
-
-    match install_result {
-        Ok(()) => host::finish_install(options, &prefix, host_session, report),
-        Err(error) => {
-            host::release_build_dependencies(options, &mut host_session, report);
-            Err(error)
-        }
+    if options.dry_run {
+        let target = client_package::target_name()?;
+        let url = client_package::release_asset_url(client_package::client_version(), target)?;
+        report(format!(
+            "[plan] Would download prebuilt client version {} for {} from {}",
+            client_package::client_version(),
+            target,
+            url
+        ));
     }
+    let package_root = if options.dry_run {
+        None
+    } else {
+        Some(client_package::resolve(
+            options.client_package.as_deref(),
+            work.path(),
+            report,
+        )?)
+    };
+
+    host::prepare_install(options, &prefix, report)?;
+    if options.dry_run {
+        report("[dry-run] No client package was downloaded and no files were written.".to_string());
+        return host::finish_install(options, &prefix, report);
+    }
+
+    let package_root = package_root.expect("non-dry-run install resolves a client package");
+    let binaries = BuiltBinaries::from_package(&package_root)?;
+    let planned = create_plan(&package_root, &binaries, &prefix)?;
+    let manifest = manifest_relative_path(&prefix);
+    install_plan(&prefix, manifest, &planned, false, false, report)?;
+    host::finish_install(options, &prefix, report)
 }
 
 pub fn uninstall<F>(args: &UninstallArgs, report: &F) -> Result<()>
@@ -325,118 +319,27 @@ struct BuiltBinaries {
     gui: PathBuf,
 }
 
-fn build_client<F>(
-    source_root: &Path,
-    work: &Path,
-    options: &CommonArgs,
-    report: &F,
-) -> Result<BuiltBinaries>
-where
-    F: Fn(String) + ?Sized,
-{
-    let toolchain = prepare_toolchain(
-        work,
-        options.keep_toolchain,
-        options.remove_toolchain,
-        report,
-    )?;
-    let target_root = work.join("client-target");
-    fs::create_dir_all(&target_root)?;
-    let target_dir = target_root.to_string_lossy().into_owned();
-    let target = toolchain.target().to_string();
-
-    report(format!("[*] Building the Rust CLI for {target}."));
-    run_cargo(
-        &toolchain,
-        source_root,
-        &[
-            "build",
-            "--locked",
-            "--release",
-            "--package",
-            "vpngate-cli",
-            "--target",
-            &target,
-            "--target-dir",
-            &target_dir,
-        ],
-        report,
-    )?;
-
-    report(format!("[*] Building the Rust GUI for {target}."));
-    let gui_manifest = source_root.join("crates/vpngate-gui/Cargo.toml");
-    let gui_manifest_string = gui_manifest.to_string_lossy().into_owned();
-    run_cargo(
-        &toolchain,
-        source_root,
-        &[
-            "build",
-            "--locked",
-            "--release",
-            "--manifest-path",
-            &gui_manifest_string,
-            "--bin",
-            "vpngate-gui",
-            "--target",
-            &target,
-            "--target-dir",
-            &target_dir,
-        ],
-        report,
-    )?;
-
-    let suffix = if cfg!(windows) { ".exe" } else { "" };
-    let release_dir = target_root.join(&target).join("release");
-    let cli = release_dir.join(format!("vpngate{suffix}"));
-    let gui = release_dir.join(format!("vpngate-gui{suffix}"));
-    ensure!(
-        cli.is_file(),
-        "Cargo did not produce the client CLI at {}",
-        cli.display()
-    );
-    ensure!(
-        gui.is_file(),
-        "Cargo did not produce the client GUI at {}",
-        gui.display()
-    );
-    report(format!(
-        "[ok] Built client binaries in the temporary workspace: {}",
-        release_dir.display()
-    ));
-    Ok(BuiltBinaries { cli, gui })
-}
-
-fn run_cargo<F>(
-    toolchain: &BuildToolchain,
-    source_root: &Path,
-    arguments: &[&str],
-    report: &F,
-) -> Result<()>
-where
-    F: Fn(String) + ?Sized,
-{
-    let mut command = toolchain.cargo_command();
-    command.current_dir(source_root).args(arguments);
-    let display = format!("cargo {}", arguments.join(" "));
-    let output = command
-        .output()
-        .with_context(|| format!("could not start {display}"))?;
-    for line in String::from_utf8_lossy(&output.stdout).lines() {
-        report(line.to_string());
+impl BuiltBinaries {
+    fn from_package(package_root: &Path) -> Result<Self> {
+        let suffix = if cfg!(windows) { ".exe" } else { "" };
+        let cli = package_root.join(format!("bin/vpngate{suffix}"));
+        let gui = package_root.join(format!("bin/vpngate-gui{suffix}"));
+        ensure!(
+            cli.is_file(),
+            "prebuilt client package is missing {}",
+            cli.display()
+        );
+        ensure!(
+            gui.is_file(),
+            "prebuilt client package is missing {}",
+            gui.display()
+        );
+        Ok(Self { cli, gui })
     }
-    for line in String::from_utf8_lossy(&output.stderr).lines() {
-        report(line.to_string());
-    }
-    ensure!(
-        output.status.success(),
-        "{display} failed with status {}",
-        output.status
-    );
-    Ok(())
 }
 
 fn create_plan(
-    source_root: &Path,
+    package_root: &Path,
     binaries: &BuiltBinaries,
     prefix: &Path,
 ) -> Result<Vec<PlannedFile>> {
@@ -450,19 +353,19 @@ fn create_plan(
         add_source(&mut files, &binaries.gui, "vpngate-gui.exe", true)?;
         add_source(
             &mut files,
-            &source_root.join("assets/vpngate.ico"),
+            &package_root.join("assets/vpngate.ico"),
             "vpngate.ico",
             false,
         )?;
         add_source(
             &mut files,
-            &source_root.join("assets/vpngate-256.png"),
+            &package_root.join("assets/vpngate-256.png"),
             "vpngate-256.png",
             false,
         )?;
         add_source(
             &mut files,
-            &source_root.join("LICENSE"),
+            &package_root.join("LICENSE"),
             "share/vpngate/LICENSE",
             false,
         )?;
@@ -479,26 +382,26 @@ fn create_plan(
             )?;
             add_source(
                 &mut files,
-                &source_root.join("assets/vpngate.svg"),
+                &package_root.join("assets/vpngate.svg"),
                 "Contents/Resources/vpngate.svg",
                 false,
             )?;
             add_source(
                 &mut files,
-                &source_root.join("assets/vpngate-512.png"),
+                &package_root.join("assets/vpngate-512.png"),
                 "Contents/Resources/vpngate-512.png",
                 false,
             )?;
             add_source(
                 &mut files,
-                &source_root.join("LICENSE"),
+                &package_root.join("LICENSE"),
                 "Contents/Resources/LICENSE",
                 false,
             )?;
             add_contents(
                 &mut files,
                 "Contents/Info.plist",
-                mac_info_plist().into_bytes(),
+                mac_info_plist(client_package::client_version()).into_bytes(),
                 false,
             );
             add_contents(&mut files, "Contents/PkgInfo", b"APPL????".to_vec(), false);
@@ -507,7 +410,7 @@ fn create_plan(
             add_source(&mut files, &binaries.gui, "bin/vpngate-gui", true)?;
             add_source(
                 &mut files,
-                &source_root.join("LICENSE"),
+                &package_root.join("LICENSE"),
                 "share/vpngate/LICENSE",
                 false,
             )?;
@@ -519,11 +422,11 @@ fn create_plan(
         add_source(&mut files, &binaries.gui, "bin/vpngate-gui", true)?;
         add_source(
             &mut files,
-            &source_root.join("assets/vpngate.svg"),
+            &package_root.join("assets/vpngate.svg"),
             "share/icons/hicolor/scalable/apps/vpngate.svg",
             false,
         )?;
-        collect_linux_icons(source_root, &mut files)?;
+        collect_linux_icons(package_root, &mut files)?;
         let exec = prefix.join("bin/vpngate-gui");
         let desktop = format!(
             "[Desktop Entry]\nVersion=1.0\nType=Application\nName=VPN Gate Connect\nComment=Connect to volunteer VPN Gate relays\nExec={}\nIcon=vpngate\nTerminal=false\nCategories=Network;Utility;\n",
@@ -537,7 +440,7 @@ fn create_plan(
         );
         add_source(
             &mut files,
-            &source_root.join("LICENSE"),
+            &package_root.join("LICENSE"),
             "share/vpngate/LICENSE",
             false,
         )?;
@@ -582,8 +485,8 @@ fn add_contents(files: &mut Vec<PlannedFile>, relative: &str, contents: Vec<u8>,
 }
 
 #[cfg(target_os = "linux")]
-fn collect_linux_icons(source_root: &Path, files: &mut Vec<PlannedFile>) -> Result<()> {
-    let root = source_root.join("assets/icons/hicolor");
+fn collect_linux_icons(package_root: &Path, files: &mut Vec<PlannedFile>) -> Result<()> {
+    let root = package_root.join("assets/icons/hicolor");
     let metadata = fs::symlink_metadata(&root)
         .with_context(|| format!("required icon directory is missing: {}", root.display()))?;
     ensure!(
@@ -630,7 +533,7 @@ fn desktop_exec_quote(value: &str) -> String {
 }
 
 #[cfg(target_os = "macos")]
-fn mac_info_plist() -> String {
+fn mac_info_plist(version: &str) -> String {
     r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
@@ -638,11 +541,11 @@ fn mac_info_plist() -> String {
 <key>CFBundleIdentifier</key><string>net.vpngate.connect</string>
 <key>CFBundleName</key><string>VPN Gate Connect</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>0.5.3</string>
+<key>CFBundleVersion</key><string>{version}</string>
 <key>LSMinimumSystemVersion</key><string>12.0</string>
 </dict></plist>
 "#
-    .to_string()
+    .replace("{version}", version)
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -650,19 +553,10 @@ mod tests {
     use super::install;
     use crate::cli::{CommonArgs, InstallArgs};
     use std::cell::RefCell;
-    use std::path::Path;
 
     #[test]
-    fn dry_run_validates_source_without_building_or_creating_install_files() {
-        let repository_root = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .parent()
-            .and_then(Path::parent)
-            .expect("installer crate should be inside the workspace")
-            .canonicalize()
-            .expect("workspace root should exist");
+    fn dry_run_previews_the_versioned_archive_without_network_or_file_writes() {
         let temp = tempfile::tempdir().expect("temporary test directory should be available");
-        // TMPDIR may be exposed through a symlink (for example /var on macOS).
-        // Validate a prefix under its canonical parent, not through that alias.
         let temp_root = temp
             .path()
             .canonicalize()
@@ -672,33 +566,30 @@ mod tests {
         let report = |line| lines.borrow_mut().push(line);
         let args = InstallArgs {
             common: CommonArgs {
-                source: Some(repository_root),
+                client_package: None,
                 prefix: Some(prefix.clone()),
                 target_home: None,
                 cache_dir: None,
                 dry_run: true,
                 yes: false,
                 user_only: true,
-                keep_toolchain: false,
-                remove_toolchain: false,
                 skip_deps: true,
                 skip_openvpn: true,
                 install_openvpn: false,
                 restore_natt: false,
                 purge_packages: false,
-                repo: "warmaster726/vpngate-connect".to_string(),
-                branch: "main".to_string(),
             },
         };
 
-        install(&args, &report).expect("a valid dry-run should succeed");
+        install(&args, &report).expect("a valid dry-run should succeed without a network");
         assert!(
             !prefix.exists(),
             "dry-run must not create the client install prefix"
         );
         let output = lines.into_inner().join("\n");
-        assert!(output.contains("Would build vpngate and vpngate-gui"));
-        assert!(output.contains("no compiler was installed"));
-        assert!(!output.contains("[*] Building the Rust CLI"));
+        assert!(output.contains("Would download prebuilt client version 0.5.3 for linux-x64"));
+        assert!(output.contains("No client package was downloaded"));
+        assert!(!output.contains("cargo build"));
+        assert!(!output.contains("Rust toolchain"));
     }
 }

@@ -15,8 +15,8 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use commands::{
-    ConnectArgs, cmd_connect, cmd_countries, cmd_disconnect, cmd_doctor_with_update,
-    cmd_list, cmd_mirrors, cmd_probe, cmd_refresh, cmd_reset_cooldowns, cmd_status, cmd_upgrade,
+    ConnectArgs, cmd_connect, cmd_countries, cmd_disconnect, cmd_doctor_with_update, cmd_list,
+    cmd_mirrors, cmd_probe, cmd_refresh, cmd_reset_cooldowns, cmd_status, cmd_upgrade,
     cmd_watchdog, set_no_elevate_requested, set_skip_update_check, set_uac_already_attempted,
 };
 use term_ui::{err, init_console, print_line, set_work_progress_file};
@@ -68,7 +68,7 @@ COMMAND FLAGS:
   -S, --status                    Show connection status
   -D, --doctor                    Run system diagnostics
   -d, --disconnect                Disconnect the active tunnel
-  -y, --yes                       Skip confirmation and open the installer workflow
+  -y, --yes                       Skip confirmation and open the latest GitHub Release
 
 GLOBAL OPTIONS:
       --cache-dir <PATH>           Use a specific cache/state directory

@@ -31,17 +31,24 @@ mod tests {
     }
 
     #[test]
-    fn portal_uses_platform_installer_artifacts_instead_of_legacy_scripts() {
+    fn portal_links_to_versioned_release_installer_assets() {
         let html = include_str!("../assets/portal.html.in");
         let js = include_str!("../assets/portal.js");
         assert!(html.contains("id=\"desktop-installer-link\""));
         assert!(html.contains("data-install-os=\"macos\""));
-        assert!(html.contains("14 days"));
-        assert!(js.contains("actions/workflows/build-installers.yml?query=branch%3Amain"));
-        assert!(js.contains("vpngate-installer-linux-x64-run"));
-        assert!(js.contains("vpngate-installer-windows-x64-msi"));
-        assert!(js.contains("vpngate-installer-macos-arm64-pkg"));
-        for retired in ["install-vpngate.sh", "install-vpngate.ps1", "install-vpngate.cmd"] {
+        assert!(html.contains("releases/latest"));
+        assert!(html.contains("prebuilt client archive"));
+        assert!(!html.contains("14 days"));
+        assert!(js.contains("releases/latest"));
+        assert!(js.contains("vpngate-installer-linux-x64.run"));
+        assert!(js.contains("vpngate-installer-windows-x64.msi"));
+        assert!(js.contains("vpngate-installer-macos-arm64.pkg"));
+        assert!(!js.contains("actions/workflows/build-installers.yml"));
+        for retired in [
+            "install-vpngate.sh",
+            "install-vpngate.ps1",
+            "install-vpngate.cmd",
+        ] {
             assert!(!html.contains(retired));
             assert!(!js.contains(retired));
         }

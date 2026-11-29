@@ -7,7 +7,7 @@ use clap::{Args, Parser, Subcommand};
     name = "vpngate-installer",
     version,
     about = "Install, verify, and remove VPN Gate Connect",
-    long_about = "A native Rust installer for Windows, Linux, and macOS. The installer downloads the Rust source and builds the client locally; compiled client binaries are not embedded in the installer package."
+    long_about = "A native Rust installer for Windows, Linux, and macOS. The installer downloads the version-matched prebuilt client package from GitHub Releases; no Rust toolchain or local client compilation is required."
 )]
 pub struct Cli {
     #[command(subcommand)]
@@ -44,9 +44,9 @@ pub struct VerifyArgs {
 
 #[derive(Debug, Args, Clone)]
 pub struct CommonArgs {
-    /// Use an existing source checkout instead of downloading the selected repository branch.
+    /// Use a local prebuilt client archive instead of downloading it from the versioned GitHub Release.
     #[arg(long)]
-    pub source: Option<PathBuf>,
+    pub client_package: Option<PathBuf>,
     /// Override the product-specific install prefix.
     #[arg(long)]
     pub prefix: Option<PathBuf>,
@@ -65,13 +65,7 @@ pub struct CommonArgs {
     /// Install only the user's client files; skip machine-wide host integration.
     #[arg(long)]
     pub user_only: bool,
-    /// Keep a Rust toolchain bootstrapped by this installer after the client build.
-    #[arg(long)]
-    pub keep_toolchain: bool,
-    /// Always use an isolated temporary Rust toolchain when one must be bootstrapped.
-    #[arg(long)]
-    pub remove_toolchain: bool,
-    /// Do not install or provision operating-system build/runtime dependencies.
+    /// Skip operating-system VPN runtime dependency provisioning.
     #[arg(long)]
     pub skip_deps: bool,
     /// Skip optional OpenVPN provisioning.
@@ -86,12 +80,6 @@ pub struct CommonArgs {
     /// Remove the installer-managed xl2tpd package on Linux.
     #[arg(long)]
     pub purge_packages: bool,
-    /// GitHub repository to download when --source is not provided.
-    #[arg(long, default_value = "warmaster726/vpngate-connect")]
-    pub repo: String,
-    /// Git branch to download when --source is not provided.
-    #[arg(long, default_value = "main")]
-    pub branch: String,
 }
 
 #[cfg(test)]
@@ -100,7 +88,23 @@ mod tests {
     use clap::Parser;
 
     #[test]
-    fn no_build_override_is_not_accepted() {
-        assert!(Cli::try_parse_from(["vpngate-installer", "install", "--no-build"]).is_err());
+    fn client_package_override_is_available_for_local_and_ci_installs() {
+        let parsed = Cli::try_parse_from([
+            "vpngate-installer",
+            "install",
+            "--client-package",
+            "client.tar.gz",
+        ])
+        .expect("local package override should parse");
+        let Some(super::Action::Install(install)) = parsed.action else {
+            panic!("expected install action");
+        };
+        assert_eq!(
+            install.common.client_package.as_deref(),
+            Some(std::path::Path::new("client.tar.gz"))
+        );
+        assert!(
+            Cli::try_parse_from(["vpngate-installer", "install", "--source", "checkout"]).is_err()
+        );
     }
 }

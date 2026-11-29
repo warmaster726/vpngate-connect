@@ -1,0 +1,18 @@
+name: Publish tested desktop release
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+
+permissions:
+  contents: write
+  actions: read
+
+jobs:
+  build-test-and-publish:
+    name: Build, live-test, then publish
+    uses: ./.github/workflows/build-installers.yml
+    permissions:
+      contents: write
+      actions: read

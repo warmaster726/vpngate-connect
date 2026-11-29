@@ -49,8 +49,8 @@ impl Default for InstallerUi {
         Self {
             prefix: default_prefix(),
             log_lines: vec![
-                "This Rust installer downloads the application source and builds the client locally.".to_string(),
-                "Any compiler bootstrapped by the installer is isolated and removed after the build.".to_string(),
+                "This installer downloads a version-matched prebuilt client package from GitHub Releases.".to_string(),
+                "No Rust toolchain or local client compilation is required.".to_string(),
             ],
             receiver: None,
             busy: false,
@@ -96,9 +96,7 @@ impl eframe::App for InstallerUi {
             .frame(egui::Frame::new().inner_margin(egui::Margin::same(16)))
             .show(ui, |ui| {
                 ui.heading("VPN Gate Connect Installer");
-                ui.label(
-                    "Rust-based installer • source build • temporary toolchains are cleaned up",
-                );
+                ui.label("Native Rust installer • prebuilt client package • no local compilation");
             });
 
         egui::CentralPanel::default().show(ui, |ui| {
@@ -109,7 +107,7 @@ impl eframe::App for InstallerUi {
                 egui::TextEdit::singleline(&mut self.prefix).desired_width(f32::INFINITY),
             );
             ui.add_space(8.0);
-            ui.label("The installer downloads the Rust source and builds the client on this PC. The installer package itself does not include the compiled client binaries.");
+            ui.label("The installer downloads the prebuilt client package matching this desktop version. No compiler or source checkout is needed on this PC.");
             ui.add_space(10.0);
             ui.horizontal(|ui| {
                 let enabled = !self.busy;
@@ -156,8 +154,8 @@ impl eframe::App for InstallerUi {
                 .show(&ctx, |ui| {
                     match action {
                         RequestedAction::Install => {
-                            ui.label("Source will be downloaded, compiled locally, and installed for this user.");
-                            ui.label("A temporary Rust toolchain is removed after the build; an existing toolchain is left untouched.");
+                            ui.label("A matching prebuilt client package will be downloaded and installed for this user.");
+                            ui.label("The package version, target platform, and file hashes are verified before installation.");
                         }
                         RequestedAction::Uninstall => {
                             ui.label("Only manifest-owned files that still match their recorded hashes will be removed.");
@@ -195,7 +193,7 @@ impl InstallerUi {
         self.receiver = Some(receiver);
         self.busy = true;
         self.status = match action {
-            RequestedAction::Install => "Downloading source and preparing the build".to_string(),
+            RequestedAction::Install => "Downloading prebuilt client package".to_string(),
             RequestedAction::Uninstall => "Removing manifest-owned files".to_string(),
             RequestedAction::Verify => "Checking installed files".to_string(),
         };
@@ -207,22 +205,18 @@ impl InstallerUi {
                 let _ = log_sender.send(UiMessage::Log(line));
             };
             let common = CommonArgs {
-                source: None,
+                client_package: None,
                 prefix: Some(prefix),
                 target_home: None,
                 cache_dir: None,
                 dry_run: false,
                 yes: true,
                 user_only: true,
-                keep_toolchain: false,
-                remove_toolchain: true,
                 skip_deps: false,
                 skip_openvpn: true,
                 install_openvpn: false,
                 restore_natt: false,
                 purge_packages: false,
-                repo: "warmaster726/vpngate-connect".to_string(),
-                branch: "main".to_string(),
             };
             let result = match action {
                 RequestedAction::Install => install::install(&InstallArgs { common }, &report),

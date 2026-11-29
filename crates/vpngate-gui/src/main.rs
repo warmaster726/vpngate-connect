@@ -22,10 +22,10 @@ use vpngate_core::{
     ActiveSessionState, AppPaths, DesktopVersion, InteractiveInstanceError, PRODUCT_VERSION,
     ProtocolFilter, RemoteDesktopVersion, SortBy, UpdateCheckCache, VpnServer,
     acquire_interactive_instances, cpu_isa_label, default_repo_slug, detect_host_os_label,
-    filter_by_country, filter_by_protocol, installed_desktop_version, installer_workflow_url,
-    is_root_or_admin, load_cached_mirrors,
-    load_update_cache, now_unix_secs, read_json_opt, record_update_declined, refresh_update_cache,
-    should_auto_prompt, sort_servers, summarize_countries, tunnel_aid_dns_cli,
+    filter_by_country, filter_by_protocol, installed_desktop_version, is_root_or_admin,
+    latest_release_url, load_cached_mirrors, load_update_cache, now_unix_secs, read_json_opt,
+    record_update_declined, refresh_update_cache, should_auto_prompt, sort_servers,
+    summarize_countries, tunnel_aid_dns_cli,
 };
 
 const APP_ID: &str = "net.vpngate.connect";
@@ -697,7 +697,7 @@ impl GuiApp {
         let Some(_kind) = self.pending_update else {
             return;
         };
-        let mut open_workflow = false;
+        let mut open_release = false;
         let mut dismissed = false;
         egui::Window::new("Desktop update available")
             .collapsible(false)
@@ -716,45 +716,44 @@ impl GuiApp {
                     );
                 } else {
                     ui.label(
-                        "Open the installer workflow to choose a platform package manually.",
+                        "Open the latest GitHub Release to choose a platform installer manually.",
                     );
                 }
                 ui.label(
                     RichText::new(
-                        "Choose the latest successful main-branch run, download the artifact for this OS, then launch it yourself.",
+                        "Choose the installer asset matching this OS and architecture, then launch it yourself.",
                     )
                     .weak(),
                 );
                 ui.label(
                     RichText::new(
-                        "Packages are unsigned; workflow artifacts are retained for 14 days and are not permanent release downloads.",
+                        "Release assets are unsigned; download installers only from the official repository.",
                     )
                     .weak()
                     .small(),
                 );
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    if ui.button("Open installer workflow").clicked() {
-                        open_workflow = true;
+                    if ui.button("Open GitHub Release").clicked() {
+                        open_release = true;
                     }
                     if ui.button("Cancel").clicked() {
                         dismissed = true;
                     }
                 });
             });
-        if open_workflow {
+        if open_release {
             self.pending_update = None;
             self.update_offer = None;
-            let url = installer_workflow_url(&default_repo_slug());
+            let url = latest_release_url(&default_repo_slug());
             ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
-            self.push_log(format!("Opening installer workflow: {url}"));
+            self.push_log(format!("Opening latest GitHub Release: {url}"));
             self.status_message =
-                "Download and run the matching installer manually; artifacts expire after 14 days."
-                    .to_string();
+                "Download and run the matching installer asset manually.".to_string();
         } else if dismissed {
             if let Some(remote) = self.update_offer.take() {
                 record_update_declined(&self.paths, &remote);
-                let message = "Update reminder snoozed for 24 hours. You can open the installer workflow later from More actions.";
+                let message = "Update reminder snoozed for 24 hours. You can open the latest GitHub Release later from More actions.";
                 self.push_log(message.to_string());
                 self.status_message = message.to_string();
             }

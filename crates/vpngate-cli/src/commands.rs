@@ -14,16 +14,16 @@ use vpngate_core::{
     MONITOR_INTERVAL_SECONDS, NM_PROFILE_PREFIX, OfficialMirrorSite, PRODUCT_VERSION,
     ProgressEvent, ProtocolFilter, ServerCacheFile, SortBy, cached_newer_than_installed,
     cleanup_existing_vpn_with_progress, default_repo_slug, detect_host_os_label,
-    engage_candidates_with_progress, filter_by_country, filter_by_protocol,
-    find_openvpn_bin, fix_owner, get_default_gateway, get_ppp_interfaces, get_public_ip_trace,
+    engage_candidates_with_progress, filter_by_country, filter_by_protocol, find_openvpn_bin,
+    fix_owner, get_default_gateway, get_ppp_interfaces, get_public_ip_trace,
     get_running_monitor_pid, get_running_openvpn_pid, get_servers_cached_with_progress,
-    get_tun_interfaces, installed_desktop_version, installer_workflow_url, is_root_or_admin,
+    get_tun_interfaces, installed_desktop_version, is_root_or_admin, latest_release_url,
     load_cached_mirrors, load_cooldowns, load_update_cache, load_watchdog_pref,
     normalize_mirror_base_url, now_unix_secs, parse_dns_list, probe_tcp, prune_stale_state_if_dead,
     query_windows_natt_rule, read_json_opt, record_update_declined, refresh_update_cache,
-    resolve_user_home, run_ikev1_crypto_self_test, save_cached_mirrors, save_cooldowns,
-    save_watchdog_pref, should_auto_prompt, sort_servers, spawn_auto_reconnect_monitor,
-    stop_monitor_daemon, summarize_countries, verify_l2tp_psk_vpn, wait_for_cancel_file, which_bin,
+    run_ikev1_crypto_self_test, save_cached_mirrors, save_cooldowns, save_watchdog_pref,
+    should_auto_prompt, sort_servers, spawn_auto_reconnect_monitor, stop_monitor_daemon,
+    summarize_countries, verify_l2tp_psk_vpn, wait_for_cancel_file, which_bin,
 };
 
 use crate::term_ui::{
@@ -1500,22 +1500,22 @@ pub async fn cmd_probe(ip_raw: &str) -> io::Result<i32> {
     Ok(0)
 }
 
-fn installer_artifact_for_current_host() -> Option<&'static str> {
+fn installer_asset_for_current_host() -> Option<&'static str> {
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
-        Some("vpngate-installer-linux-x64-run")
+        Some("vpngate-installer-linux-x64.run")
     }
     #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
     {
-        Some("vpngate-installer-windows-x64-msi")
+        Some("vpngate-installer-windows-x64.msi")
     }
     #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
     {
-        Some("vpngate-installer-macos-x64-pkg")
+        Some("vpngate-installer-macos-x64.pkg")
     }
     #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
     {
-        Some("vpngate-installer-macos-arm64-pkg")
+        Some("vpngate-installer-macos-arm64.pkg")
     }
     #[cfg(not(any(
         all(target_os = "linux", target_arch = "x86_64"),
@@ -1571,11 +1571,7 @@ pub async fn cmd_upgrade(paths: &AppPaths, assume_yes: bool) -> io::Result<i32> 
 }
 
 /// Scan public `main` for a newer desktop. `force` ignores the 6h cache (used by `vpngate update`).
-async fn offer_desktop_upgrade(
-    paths: &AppPaths,
-    force: bool,
-    assume_yes: bool,
-) -> io::Result<()> {
+async fn offer_desktop_upgrade(paths: &AppPaths, force: bool, assume_yes: bool) -> io::Result<()> {
     let installed = installed_desktop_version();
     info("Checking for a newer desktop on public main (anonymous HTTPS, no GitHub login) ...");
     let remote = match refresh_update_cache(paths, force).await {
@@ -1610,7 +1606,7 @@ async fn offer_desktop_upgrade(
     {
         return Ok(());
     }
-    prompt_and_open_installer_workflow(paths, &remote, assume_yes).await
+    prompt_and_open_installer_release(paths, &remote, assume_yes).await
 }
 
 async fn live_check_desktop_update(paths: &AppPaths) {
@@ -1621,7 +1617,7 @@ async fn live_check_desktop_update(paths: &AppPaths) {
     }
 }
 
-/// Offer the manual installer workflow when a cached desktop version is newer.
+/// Offer the manual GitHub Release when a cached desktop version is newer.
 async fn maybe_prompt_if_newer(paths: &AppPaths, respect_snooze: bool) -> io::Result<()> {
     let Some(cache) = load_update_cache(paths) else {
         return Ok(());
@@ -1632,7 +1628,7 @@ async fn maybe_prompt_if_newer(paths: &AppPaths, respect_snooze: bool) -> io::Re
     if respect_snooze && !should_auto_prompt(&cache, &remote.version) {
         return Ok(());
     }
-    prompt_and_open_installer_workflow(paths, &remote, false).await
+    prompt_and_open_installer_release(paths, &remote, false).await
 }
 
 pub async fn cmd_doctor_with_update(paths: &AppPaths) -> io::Result<i32> {
@@ -1646,7 +1642,7 @@ pub async fn cmd_doctor_with_update(paths: &AppPaths) -> io::Result<i32> {
     Ok(rc)
 }
 
-async fn prompt_and_open_installer_workflow(
+async fn prompt_and_open_installer_release(
     paths: &AppPaths,
     remote: &vpngate_core::RemoteDesktopVersion,
     assume_yes: bool,
@@ -1665,10 +1661,10 @@ async fn prompt_and_open_installer_workflow(
     let accepted = if assume_yes {
         true
     } else if !interactive {
-        warn("Non-interactive session: run `vpngate update -y` to open the installer workflow.");
+        warn("Non-interactive session: run `vpngate update -y` to open the latest GitHub Release.");
         false
     } else {
-        match prompt_input("Open the installer workflow now? [Y/n]: ") {
+        match prompt_input("Open the latest GitHub Release now? [Y/n]: ") {
             None => false,
             Some(ans) => {
                 let t = ans.trim().to_ascii_lowercase();
@@ -1680,30 +1676,38 @@ async fn prompt_and_open_installer_workflow(
     if !accepted {
         if interactive {
             record_update_declined(paths, remote);
-            info("Skipped. You can open the workflow later with `vpngate update`.");
+            info("Skipped. You can open the latest GitHub Release later with `vpngate update`.");
         } else {
-            info("No workflow was opened. Re-run `vpngate update -y` when a browser is available.");
+            info(
+                "No release page was opened. Re-run `vpngate update -y` when a browser is available.",
+            );
         }
         return Ok(());
     }
 
-    let workflow_url = installer_workflow_url(&default_repo_slug());
+    let release_url = latest_release_url(&default_repo_slug());
     print_line("");
-    info("Installer workflow (landing page, not a permanent installer download):");
-    print_line(&format!("  {CYAN}{workflow_url}{RESET}"));
-    if let Some(artifact) = installer_artifact_for_current_host() {
-        info(&format!("Choose the `{artifact}` artifact for this host."));
+    info("GitHub Release page with permanent, versioned installer assets:");
+    print_line(&format!("  {CYAN}{release_url}{RESET}"));
+    if let Some(installer_asset) = installer_asset_for_current_host() {
+        info(&format!(
+            "Download the `{installer_asset}` installer asset for this host."
+        ));
     } else {
-        warn("This OS/architecture has no packaged artifact in the workflow; see the README for source-build instructions.");
+        warn(
+            "This OS/architecture has no installer release asset yet; see the README for supported downloads.",
+        );
     }
-    info("Select the latest successful completed run on `main` (green check), then download the matching artifact.");
-    warn("Artifacts are unsigned and retained for 14 days; they are not permanent release downloads.");
-    if try_open_url(&workflow_url) {
-        ok("Requested opening the installer workflow in your browser.");
+    info("Select the platform installer asset matching this host.");
+    warn("Release assets are currently unsigned; download them only from the official repository.");
+    if try_open_url(&release_url) {
+        ok("Requested opening the latest GitHub Release in your browser.");
     } else {
-        warn("Could not open a browser automatically; use the workflow URL shown above.");
+        warn("Could not open a browser automatically; use the release URL shown above.");
     }
-    info("Run the downloaded platform installer manually to update; this command does not install it.");
+    info(
+        "Run the downloaded platform installer manually to update; this command does not install it.",
+    );
     Ok(())
 }
 
@@ -1711,23 +1715,23 @@ async fn prompt_and_open_installer_workflow(
 mod tests {
     use std::fs;
 
-    use super::{cmd_reset_cooldowns, installer_artifact_for_current_host, quote_windows_arg};
+    use super::{cmd_reset_cooldowns, installer_asset_for_current_host, quote_windows_arg};
     use vpngate_core::{AppPaths, CooldownStore, VpnProtocol, load_cooldowns, now_unix_secs};
 
     #[test]
-    fn updater_selects_only_an_artifact_built_for_this_host() {
+    fn updater_selects_only_a_release_asset_built_for_this_host() {
         let expected = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            Some("vpngate-installer-linux-x64-run")
+            Some("vpngate-installer-linux-x64.run")
         } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
-            Some("vpngate-installer-windows-x64-msi")
+            Some("vpngate-installer-windows-x64.msi")
         } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-            Some("vpngate-installer-macos-x64-pkg")
+            Some("vpngate-installer-macos-x64.pkg")
         } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
-            Some("vpngate-installer-macos-arm64-pkg")
+            Some("vpngate-installer-macos-arm64.pkg")
         } else {
             None
         };
-        assert_eq!(installer_artifact_for_current_host(), expected);
+        assert_eq!(installer_asset_for_current_host(), expected);
     }
 
     #[test]

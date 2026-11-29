@@ -52,19 +52,19 @@
     return { id: "linux", label: "Linux · Patched .ovpn + native CLI", apple: false, mobile: false };
   }
 
-  var INSTALLER_WORKFLOW_URL = "https://github.com/warmaster726/vpngate-connect/actions/workflows/build-installers.yml?query=branch%3Amain";
+  var INSTALLER_RELEASE_URL = "https://github.com/warmaster726/vpngate-connect/releases/latest";
   var INSTALLER_INFO = {
     linux: {
       hint: "Linux x64 · self-extracting .run",
-      detail: "From the latest successful main-branch run, download vpngate-installer-linux-x64-run (the artifact is the .run file itself). Run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run; add uninstall to the command to remove the client."
+      detail: "From the latest GitHub Release, download vpngate-installer-linux-x64.run. Run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run; add uninstall to the command to remove the client."
     },
     windows: {
       hint: "Windows x64 · MSI",
-      detail: "Download and run the vpngate-installer-windows-x64-msi artifact (the MSI itself). Uninstall from Windows Settings → Apps → Installed apps."
+      detail: "Download and run vpngate-installer-windows-x64.msi. Uninstall from Windows Settings → Apps → Installed apps."
     },
     macos: {
       hint: "macOS · Intel x64 or Apple Silicon arm64 .pkg",
-      detail: "Download vpngate-installer-macos-x64-pkg for Intel or vpngate-installer-macos-arm64-pkg for Apple Silicon, then open the .pkg. The package is unsigned. To uninstall, run: sudo \"/Library/Application Support/VPN Gate Connect Installer/vpngate-installer.app/Contents/MacOS/vpngate-installer\" uninstall --yes."
+      detail: "Download vpngate-installer-macos-x64.pkg for Intel or vpngate-installer-macos-arm64.pkg for Apple Silicon, then open the .pkg. The package is unsigned. To uninstall, run: sudo \"/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer\" uninstall --yes."
     }
   };
 
@@ -83,7 +83,7 @@
     var link = document.getElementById("desktop-installer-link");
     if (hint) hint.textContent = info.hint;
     if (detail) detail.textContent = info.detail;
-    if (link) link.href = INSTALLER_WORKFLOW_URL;
+    if (link) link.href = INSTALLER_RELEASE_URL;
     document.querySelectorAll("#install-os-pills .chip").forEach(function (c) {
       c.classList.toggle("active", c.getAttribute("data-install-os") === os);
     });

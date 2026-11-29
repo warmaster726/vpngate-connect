@@ -14,14 +14,6 @@ use anyhow::{Context, Result, bail, ensure};
 use crate::cli::CommonArgs;
 use crate::transaction::{manifest_relative_path, verify_install};
 
-#[derive(Default)]
-pub struct HostSession {
-    #[cfg(target_os = "linux")]
-    package_manager: Option<PackageManager>,
-    #[cfg(target_os = "linux")]
-    compile_packages: Vec<String>,
-}
-
 #[cfg(target_os = "linux")]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum PackageManager {
@@ -107,21 +99,19 @@ pub fn cache_directory(options: &CommonArgs) -> PathBuf {
     }
 }
 
-pub fn prepare_install<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<HostSession>
+pub fn prepare_install<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
 where
     F: Fn(String) + ?Sized,
 {
-    let mut session = HostSession::default();
     if options.user_only && current_os() != "windows" {
         report("[skip] Per-user mode skips machine-wide host integration.".to_string());
-        return Ok(session);
+        return Ok(());
     }
     if !options.user_only {
         ensure_full_workflow_privileges(options)?;
     }
     cleanup_legacy(options, prefix, true, report)?;
-    prepare_runtime_dependencies(options, &mut session, report)?;
-    Ok(session)
+    prepare_runtime_dependencies(options, report)
 }
 
 pub fn prepare_uninstall<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
@@ -138,19 +128,13 @@ where
     cleanup_legacy(options, prefix, false, report)
 }
 
-pub fn finish_install<F>(
-    options: &CommonArgs,
-    prefix: &Path,
-    mut session: HostSession,
-    report: &F,
-) -> Result<()>
+pub fn finish_install<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
 where
     F: Fn(String) + ?Sized,
 {
     if options.user_only && current_os() != "windows" {
         return Ok(());
     }
-    release_compile_packages(options, &mut session, report);
     match current_os() {
         "linux" => finish_linux_install(options, prefix, report)?,
         "macos" => finish_macos_install(options, prefix, report)?,
@@ -158,13 +142,6 @@ where
         _ => bail!("host integration is unsupported on this OS"),
     }
     Ok(())
-}
-
-pub fn release_build_dependencies<F>(options: &CommonArgs, session: &mut HostSession, report: &F)
-where
-    F: Fn(String) + ?Sized,
-{
-    release_compile_packages(options, session, report);
 }
 
 pub fn finish_uninstall<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
@@ -1179,20 +1156,13 @@ where
     Ok(())
 }
 
-fn prepare_runtime_dependencies<F>(
-    options: &CommonArgs,
-    session: &mut HostSession,
-    report: &F,
-) -> Result<()>
+fn prepare_runtime_dependencies<F>(options: &CommonArgs, report: &F) -> Result<()>
 where
     F: Fn(String) + ?Sized,
 {
-    #[cfg(not(target_os = "linux"))]
-    let _ = session;
-
     if options.skip_deps {
         report(
-            "[skip] System runtime/build dependency installation was requested to be skipped."
+            "[skip] System runtime dependency provisioning was requested to be skipped."
                 .to_string(),
         );
         return Ok(());
@@ -1209,51 +1179,26 @@ where
             None
         };
         if let Some(manager) = manager {
-            let (runtime, optional) = match manager {
-                PackageManager::Apt => (
-                    vec![
-                        "openvpn",
-                        "xl2tpd",
-                        "ppp",
-                        "iproute2",
-                        "curl",
-                        "ca-certificates",
-                        "tar",
-                    ],
-                    vec![
-                        "network-manager-openvpn",
-                        "network-manager-openvpn-gnome",
-                        "libnotify-bin",
-                    ],
-                ),
-                PackageManager::Dnf => (
-                    vec![
-                        "openvpn",
-                        "xl2tpd",
-                        "ppp",
-                        "iproute",
-                        "curl",
-                        "ca-certificates",
-                        "tar",
-                    ],
-                    vec![
-                        "NetworkManager-openvpn",
-                        "NetworkManager-openvpn-gnome",
-                        "libnotify",
-                    ],
-                ),
-                PackageManager::Pacman => (
-                    vec![
-                        "openvpn",
-                        "xl2tpd",
-                        "ppp",
-                        "iproute2",
-                        "curl",
-                        "ca-certificates",
-                        "tar",
-                    ],
-                    vec!["networkmanager-openvpn", "libnotify"],
-                ),
+            let mut runtime = match manager {
+                PackageManager::Apt => vec!["xl2tpd", "ppp", "iproute2", "ca-certificates"],
+                PackageManager::Dnf => vec!["xl2tpd", "ppp", "iproute", "ca-certificates"],
+                PackageManager::Pacman => vec!["xl2tpd", "ppp", "iproute2", "ca-certificates"],
+            };
+            if !options.skip_openvpn {
+                runtime.push("openvpn");
+            }
+            let optional = match manager {
+                PackageManager::Apt => vec![
+                    "network-manager-openvpn",
+                    "network-manager-openvpn-gnome",
+                    "libnotify-bin",
+                ],
+                PackageManager::Dnf => vec![
+                    "NetworkManager-openvpn",
+                    "NetworkManager-openvpn-gnome",
+                    "libnotify",
+                ],
+                PackageManager::Pacman => vec!["networkmanager-openvpn", "libnotify"],
             };
             if matches!(manager, PackageManager::Apt) {
                 required_command(
@@ -1264,7 +1209,7 @@ where
                     report,
                 )?;
             }
-            let args: Vec<String> = match manager {
+            let mut runtime_args: Vec<String> = match manager {
                 PackageManager::Apt => vec![
                     "install".into(),
                     "-y".into(),
@@ -1276,7 +1221,6 @@ where
                     vec!["-Sy".into(), "--needed".into(), "--noconfirm".into()]
                 }
             };
-            let mut runtime_args = args;
             runtime_args.extend(runtime.into_iter().map(str::to_string));
             required_command_owned(
                 options,
@@ -1306,32 +1250,12 @@ where
                 "Install optional desktop VPN integrations",
                 report,
             );
-            install_compile_packages(options, manager, session, report)?;
         } else {
-            report("[warn] No supported Linux package manager was detected; install VPN runtime and build dependencies manually.".to_string());
+            report("[warn] No supported Linux package manager was detected; install VPN runtime dependencies manually.".to_string());
         }
     }
     #[cfg(target_os = "macos")]
     {
-        if let Some(xcode_select) = find_program("xcode-select") {
-            let selected = Command::new(&xcode_select).arg("-p").output();
-            if selected
-                .as_ref()
-                .map(|output| !output.status.success())
-                .unwrap_or(true)
-            {
-                optional_command(
-                    options,
-                    &xcode_select.to_string_lossy(),
-                    &["--install"],
-                    "Request Apple Command Line Tools installation",
-                    report,
-                );
-                report("[warn] Complete the Apple Command Line Tools installation, then rerun if the compiler is still unavailable.".to_string());
-            }
-        } else {
-            report("[warn] xcode-select was not found; install Apple Command Line Tools before compiling from source.".to_string());
-        }
         if options.skip_openvpn {
             report("[skip] OpenVPN installation was disabled with --skip-openvpn.".to_string());
         } else if let Some(brew) = find_program("brew").or_else(|| {
@@ -1416,186 +1340,6 @@ where
         }
     }
     Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn install_compile_packages<F>(
-    options: &CommonArgs,
-    manager: PackageManager,
-    session: &mut HostSession,
-    report: &F,
-) -> Result<()>
-where
-    F: Fn(String) + ?Sized,
-{
-    if options.skip_deps {
-        return Ok(());
-    }
-    let compiler_found = ["cc", "gcc", "clang"]
-        .iter()
-        .any(|name| find_program(name).is_some());
-    let packages: Vec<&str> = match manager {
-        PackageManager::Apt => {
-            let mut packages = vec![
-                "pkg-config",
-                "libwayland-dev",
-                "libxkbcommon-dev",
-                "libxkbcommon-x11-dev",
-                "libx11-dev",
-                "libxrandr-dev",
-                "libxi-dev",
-                "libxcursor-dev",
-                "libxinerama-dev",
-                "libegl1-mesa-dev",
-                "libgl1-mesa-dev",
-                "libfontconfig1-dev",
-            ];
-            if !compiler_found {
-                packages.extend(["gcc", "libc6-dev"]);
-            }
-            packages
-        }
-        PackageManager::Dnf => {
-            let mut packages = vec![
-                "pkgconf-pkg-config",
-                "wayland-devel",
-                "libxkbcommon-devel",
-                "libxkbcommon-x11-devel",
-                "libX11-devel",
-                "libXrandr-devel",
-                "libXi-devel",
-                "libXcursor-devel",
-                "libXinerama-devel",
-                "mesa-libEGL-devel",
-                "mesa-libGL-devel",
-                "fontconfig-devel",
-            ];
-            if !compiler_found {
-                packages.extend(["gcc", "glibc-devel"]);
-            }
-            packages
-        }
-        PackageManager::Pacman => {
-            let mut packages = vec![
-                "pkgconf",
-                "wayland",
-                "libxkbcommon",
-                "libx11",
-                "libxrandr",
-                "libxi",
-                "libxcursor",
-                "libxinerama",
-                "mesa",
-                "fontconfig",
-            ];
-            if !compiler_found {
-                packages.push("gcc");
-            }
-            packages
-        }
-    };
-    let mut missing = Vec::new();
-    for package in &packages {
-        if !package_installed(manager, package) {
-            missing.push((*package).to_string());
-        }
-    }
-    if missing.is_empty() {
-        report("[ok] Native compiler and GUI build headers are already installed.".to_string());
-        return Ok(());
-    }
-    let mut args: Vec<String> = match manager {
-        PackageManager::Apt => vec![
-            "install".into(),
-            "-y".into(),
-            "-o".into(),
-            "APT::Keep-Downloaded-Packages=false".into(),
-        ],
-        PackageManager::Dnf => vec!["install".into(), "-y".into()],
-        PackageManager::Pacman => vec!["-S".into(), "--needed".into(), "--noconfirm".into()],
-    };
-    args.extend(missing.iter().cloned());
-    if matches!(manager, PackageManager::Apt) {
-        required_command_owned(
-            options,
-            manager.program(),
-            &args,
-            "Install temporary native build dependencies",
-            report,
-        )?;
-    } else {
-        optional_command_owned(
-            options,
-            manager.program(),
-            &args,
-            "Install temporary native build dependencies",
-            report,
-        );
-    }
-    session.package_manager = Some(manager);
-    session.compile_packages = missing;
-    Ok(())
-}
-
-#[cfg(target_os = "linux")]
-fn package_installed(manager: PackageManager, package: &str) -> bool {
-    let (program, args): (&str, Vec<&str>) = match manager {
-        PackageManager::Apt => ("dpkg-query", vec!["-W", "-f=${Status}", package]),
-        PackageManager::Dnf => ("rpm", vec!["-q", package]),
-        PackageManager::Pacman => ("pacman", vec!["-Q", package]),
-    };
-    Command::new(program)
-        .args(args)
-        .output()
-        .is_ok_and(|output| {
-            output.status.success()
-                && (manager != PackageManager::Apt
-                    || String::from_utf8_lossy(&output.stdout).contains("install ok installed"))
-        })
-}
-
-fn release_compile_packages<F>(options: &CommonArgs, session: &mut HostSession, report: &F)
-where
-    F: Fn(String) + ?Sized,
-{
-    #[cfg(target_os = "linux")]
-    {
-        if session.compile_packages.is_empty() {
-            return;
-        }
-        if options.keep_toolchain && !options.remove_toolchain {
-            report(format!(
-                "[ok] Temporary build dependencies retained as requested: {}",
-                session.compile_packages.join(" ")
-            ));
-            return;
-        }
-        let Some(manager) = session.package_manager else {
-            return;
-        };
-        if options.dry_run {
-            report(format!(
-                "[plan] Remove only compile packages installed by this invocation: {}",
-                session.compile_packages.join(" ")
-            ));
-            return;
-        }
-        let mut args: Vec<String> = match manager {
-            PackageManager::Apt | PackageManager::Dnf => vec!["remove".into(), "-y".into()],
-            PackageManager::Pacman => vec!["-R".into(), "--noconfirm".into()],
-        };
-        args.extend(session.compile_packages.iter().cloned());
-        optional_command_owned(
-            options,
-            manager.program(),
-            &args,
-            "Remove temporary native build dependencies",
-            report,
-        );
-        session.compile_packages.clear();
-    }
-    #[cfg(not(target_os = "linux"))]
-    let _ = (options, session, report);
 }
 
 fn purge_xl2tpd<F>(options: &CommonArgs, report: &F)

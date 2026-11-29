@@ -1,6 +1,7 @@
 name: Validate and build platform installers
 
 on:
+  workflow_call:
   workflow_dispatch:
   pull_request:
     branches:
@@ -14,6 +15,7 @@ on:
       - 'LICENSE'
       - 'installer-packaging/**'
       - '.github/workflows/build-installers.yml'
+      - '.github/workflows/publish-release.yml'
   push:
     branches:
       - feature/cpp-installer
@@ -27,6 +29,7 @@ on:
       - 'LICENSE'
       - 'installer-packaging/**'
       - '.github/workflows/build-installers.yml'
+      - '.github/workflows/publish-release.yml'
 
 permissions:
   contents: read
@@ -44,23 +47,35 @@ jobs:
         with:
           targets: x86_64-pc-windows-msvc
 
-      - name: Check installer formatting
+      - name: Check Rust formatting across both Cargo workspaces
         run: |
-          cargo fmt --package vpngate-installer -- --check
-          cargo fmt --package vpngate-installer-msi-ca -- --check
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path crates/vpngate-gui/Cargo.toml --all -- --check
 
-      - name: Run installer unit tests
-        run: |
-          CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer
-          cargo test --locked -p vpngate-installer-msi-ca
+      - name: Run installer, updater, and MSI custom-action tests
+        run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-installer-msi-ca -p vpngate-core -p vpngate-cli
 
       - name: Check Windows MSI custom-action code
         run: cargo check --locked --target x86_64-pc-windows-msvc -p vpngate-installer-msi-ca --all-targets
 
       - name: Validate installer authoring inputs
         run: |
-          python3 -m py_compile installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
+          python3 -m py_compile installer-packaging/package_client.py installer-packaging/test_package_client.py installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
+          python3 -m unittest discover -s installer-packaging -p 'test_package_client.py'
           python3 -m unittest discover -s installer-packaging/windows -p 'test_*.py'
+          python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+          version = Path('assets/desktop-version.txt').read_text().strip()
+          cargo = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
+          gui = tomllib.loads(Path('crates/vpngate-gui/Cargo.toml').read_text())['package']['version']
+          if version != cargo or version != gui:
+              raise SystemExit(f'desktop/app crate versions differ: desktop={version}, workspace={cargo}, gui={gui}')
+          import os
+          if os.environ.get('GITHUB_REF_TYPE') == 'tag' and os.environ.get('GITHUB_REF_NAME') != version:
+              raise SystemExit(f'release tag {os.environ.get("GITHUB_REF_NAME")} must equal desktop version {version}')
+          print(f'desktop version and release tag verified: {version}')
+          PY
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse('installer-packaging/windows/VpngateConnect.wxs').getroot()
@@ -111,11 +126,17 @@ jobs:
           cargo test --locked -p vpngate-installer-msi-ca
           if ($LASTEXITCODE -ne 0) { throw 'MSI custom action tests failed.' }
 
-      - name: Build Windows installer CLI
+      - name: Build Windows client archive and installer helper
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $target = 'x86_64-pc-windows-msvc'
+          $desktopVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
+          cargo build --locked --release --package vpngate-cli --bin vpngate --target $target
+          if ($LASTEXITCODE -ne 0) { throw "VPN Gate CLI build failed with exit code $LASTEXITCODE" }
+          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml `
+            --bin vpngate-gui --target $target
+          if ($LASTEXITCODE -ne 0) { throw "VPN Gate GUI build failed with exit code $LASTEXITCODE" }
           cargo build --locked --release --package vpngate-installer --bin vpngate-installer --target $target
           if ($LASTEXITCODE -ne 0) { throw "Installer CLI build failed with exit code $LASTEXITCODE" }
           cargo build --locked --release --package vpngate-installer --bin vpngate-installer-gui `
@@ -125,17 +146,32 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "MSI custom action DLL build failed with exit code $LASTEXITCODE" }
 
           $release = Join-Path $PWD "target/$target/release"
+          $clientRelease = Join-Path $PWD "crates/vpngate-gui/target/$target/release"
           $cli = Join-Path $release 'vpngate-installer.exe'
           $gui = Join-Path $release 'vpngate-installer-gui.exe'
           $msiCa = Join-Path $release 'vpngate_installer_msi_ca.dll'
-          foreach ($binary in @($cli, $gui, $msiCa)) {
-            if (-not (Test-Path -LiteralPath $binary)) { throw "Missing Rust installer executable or MSI custom action DLL: $binary" }
+          $clientCli = Join-Path $release 'vpngate.exe'
+          $clientGui = Join-Path $clientRelease 'vpngate-gui.exe'
+          foreach ($binary in @($cli, $gui, $msiCa, $clientCli, $clientGui)) {
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing client/installer build output: $binary" }
           }
           & $cli --version
           if ($LASTEXITCODE -ne 0) { throw 'Installer CLI --version smoke test failed.' }
-          & $cli install --source $PWD --prefix (Join-Path $env:RUNNER_TEMP 'vpngate-installer-smoke') `
-            --user-only --skip-openvpn --skip-deps --dry-run
-          if ($LASTEXITCODE -ne 0) { throw 'Installer source-build dry-run check failed.' }
+          & $clientCli --version
+          if ($LASTEXITCODE -ne 0) { throw 'Client CLI --version smoke test failed.' }
+
+          $clientArchive = Join-Path $env:RUNNER_TEMP 'vpngate-client-windows-x64.tar.gz'
+          $packageArgs = @(
+            '--repository-root', $PWD.Path,
+            '--cli', $clientCli,
+            '--gui', $clientGui,
+            '--target', 'windows-x64',
+            '--version', $desktopVersion,
+            '--output', $clientArchive
+          )
+          python installer-packaging/package_client.py @packageArgs
+          if ($LASTEXITCODE -ne 0) { throw 'Could not package the prebuilt Windows client binaries.' }
+          if (-not (Test-Path -LiteralPath $clientArchive -PathType Leaf)) { throw "Client archive was not created: $clientArchive" }
 
       - name: Stage installer-only MSI payload
         shell: pwsh
@@ -153,9 +189,8 @@ jobs:
           VPN Gate Connect Rust installer
 
           This MSI installs the Rust installer CLI and GUI only. The installer downloads the
-          VPN Gate Connect source and builds the client locally on the target PC. A temporary
-          Rust/MinGW toolchain is removed after the build. No compiled VPN Gate client binaries
-          are embedded in this MSI.
+          version-matched prebuilt VPN Gate client archive from GitHub Releases. No source checkout,
+          Rust toolchain, or local client compilation is needed on the target PC.
 
           CLI log: %TEMP%\vpngate-installer.log
           '@ | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
@@ -188,7 +223,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $wix)) { throw "Missing WiX executable: $wix" }
 
           $msi = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64.msi'
-          $productVersion = "0.5.$env:GITHUB_RUN_NUMBER"
+          $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           $wixArgs = @(
             'build',
             'installer-packaging/windows/VpngateConnect.wxs',
@@ -196,8 +231,8 @@ jobs:
             '-arch', 'x64',
             '-d', "ProductVersion=$productVersion",
             '-d', "MsiCaPath=$msiCa",
-            '-d', 'InstallClientArguments=install|--user-only|--yes|--skip-openvpn|--remove-toolchain',
-            '-d', 'UninstallClientArguments=uninstall|--user-only|--yes|--skip-openvpn',
+            '-d', 'InstallClientArguments=install|--user-only|--yes|--skip-openvpn|--skip-deps',
+            '-d', 'UninstallClientArguments=uninstall|--user-only|--yes|--skip-openvpn|--skip-deps',
             '-o', $msi
           )
           & $wix @wixArgs
@@ -212,15 +247,16 @@ jobs:
           $msi = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64.msi'
           $msiCa = Join-Path $PWD "target/$target/release/vpngate_installer_msi_ca.dll"
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'
+          $clientArchive = Join-Path $env:RUNNER_TEMP 'vpngate-client-windows-x64.tar.gz'
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
-          $productVersion = "0.5.$env:GITHUB_RUN_NUMBER"
+          $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           & 'installer-packaging/windows/validate-msi.ps1' `
             -InstallerMsi $msi `
             -WixPath $wix `
             -MsiCaPath $msiCa `
             -PayloadWxsPath $payloadWxs `
             -ProductVersion $productVersion `
-            -SourceRoot (Get-Location).Path `
+            -ClientPackagePath $clientArchive `
             -TempDirectory $env:RUNNER_TEMP
 
       - name: Upload Windows MSI smoke-test diagnostics on failure
@@ -244,10 +280,21 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+      - name: Upload Windows release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-release-windows-x64
+          path: |
+            ${{ runner.temp }}/vpngate-installer-windows-x64.msi
+            ${{ runner.temp }}/vpngate-client-windows-x64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
   linux-x64:
     needs: validate
     name: Linux x64 self-extracting installer
-    runs-on: ubuntu-24.04
+    # Build on the oldest supported Ubuntu LTS runner to keep the client glibc baseline lower.
+    runs-on: ubuntu-22.04
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -268,11 +315,27 @@ jobs:
       - name: Check Rust formatting
         run: cargo fmt --package vpngate-installer -- --check
 
-      - name: Run installer tests
-        run: cargo test --locked -p vpngate-installer
+      - name: Run installer and GUI tests
+        run: |
+          CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer
+          CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path crates/vpngate-gui/Cargo.toml
 
-      - name: Build Linux installer
-        run: cargo build --locked --release --package vpngate-installer --bin vpngate-installer
+      - name: Build Linux client archive and installer
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < assets/desktop-version.txt)"
+          cargo build --locked --release --package vpngate-cli --bin vpngate
+          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml --bin vpngate-gui
+          cargo build --locked --release --package vpngate-installer --bin vpngate-installer
+          target/release/vpngate --version
+          python3 installer-packaging/package_client.py \
+            --repository-root "$GITHUB_WORKSPACE" \
+            --cli "$GITHUB_WORKSPACE/target/release/vpngate" \
+            --gui "$GITHUB_WORKSPACE/crates/vpngate-gui/target/release/vpngate-gui" \
+            --target linux-x64 \
+            --version "$version" \
+            --output "$RUNNER_TEMP/vpngate-client-linux-x64.tar.gz"
 
       - name: Build Linux AppDir and self-extracting installer
         shell: bash
@@ -331,23 +394,27 @@ jobs:
             exit 1
           fi
 
-          smoke_prefix="$RUNNER_TEMP/vpngate-installer-smoke-prefix"
-          "$appdir/AppRun" install --source "$GITHUB_WORKSPACE" \
-            --prefix "$smoke_prefix" --user-only --skip-deps --dry-run \
-            > "$RUNNER_TEMP/linux-appdir-smoke.log" 2>&1
-          grep -q '\[plan\] Would build vpngate and vpngate-gui from the downloaded Rust source' \
-            "$RUNNER_TEMP/linux-appdir-smoke.log"
-
           installer="$RUNNER_TEMP/vpngate-installer-linux-x64.run"
           sh installer-packaging/linux/create-run-installer.sh "$appdir" "$installer"
           test -x "$installer"
           "$installer" --help
-          "$installer" install --source "$GITHUB_WORKSPACE" \
-            --prefix "$smoke_prefix" --user-only --skip-deps --dry-run \
-            > "$RUNNER_TEMP/linux-run-smoke.log" 2>&1
-          grep -q '\[plan\] Would build vpngate and vpngate-gui from the downloaded Rust source' \
-            "$RUNNER_TEMP/linux-run-smoke.log"
-          cat "$RUNNER_TEMP/linux-run-smoke.log"
+
+          smoke_prefix="$RUNNER_TEMP/vpngate-client-smoke-prefix"
+          client_archive="$RUNNER_TEMP/vpngate-client-linux-x64.tar.gz"
+          "$installer" install --client-package "$client_archive" \
+            --prefix "$smoke_prefix" --user-only --skip-deps --skip-openvpn --yes \
+            > "$RUNNER_TEMP/linux-run-install.log" 2>&1
+          test -x "$smoke_prefix/bin/vpngate"
+          test -x "$smoke_prefix/bin/vpngate-gui"
+          "$installer" verify --prefix "$smoke_prefix" --user-only --skip-deps \
+            > "$RUNNER_TEMP/linux-run-verify.log" 2>&1
+          grep -q 'All manifest-owned files match' "$RUNNER_TEMP/linux-run-verify.log"
+          "$installer" uninstall --prefix "$smoke_prefix" --user-only --skip-deps --yes \
+            > "$RUNNER_TEMP/linux-run-uninstall.log" 2>&1
+          test ! -e "$smoke_prefix/bin/vpngate"
+          test ! -e "$smoke_prefix/bin/vpngate-gui"
+          test ! -e "$smoke_prefix/share/vpngate/installer-manifest.json"
+          cat "$RUNNER_TEMP/linux-run-install.log" "$RUNNER_TEMP/linux-run-verify.log" "$RUNNER_TEMP/linux-run-uninstall.log"
 
       - name: Upload Linux .run without an outer artifact ZIP
         uses: actions/upload-artifact@v7
@@ -355,6 +422,16 @@ jobs:
           name: vpngate-installer-linux-x64-run
           path: ${{ runner.temp }}/vpngate-installer-linux-x64.run
           archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Upload Linux release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-release-linux-x64
+          path: |
+            ${{ runner.temp }}/vpngate-installer-linux-x64.run
+            ${{ runner.temp }}/vpngate-client-linux-x64.tar.gz
           if-no-files-found: error
           retention-days: 14
 
@@ -392,25 +469,41 @@ jobs:
             *) echo "Expected ${{ matrix.arch }}, got $actual" >&2; exit 1 ;;
           esac
 
-      - name: Build macOS installer
+      - name: Build macOS client archive, package, and live install test
         shell: bash
         run: |
           set -euo pipefail
+          desktop_version="$(tr -d '\r\n' < assets/desktop-version.txt)"
           target="$(rustc -vV | sed -n 's/^host: //p')"
           case "${{ matrix.arch }}:$target" in
             arm64:aarch64-apple-darwin|x64:x86_64-apple-darwin) ;;
             *) echo "Unexpected Rust target for ${{ matrix.arch }} runner: $target" >&2; exit 1 ;;
           esac
+          cargo build --locked --release --package vpngate-cli --bin vpngate --target "$target"
+          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml \
+            --bin vpngate-gui --target "$target"
           cargo build --locked --release --package vpngate-installer \
             --bin vpngate-installer --target "$target"
+          client_cli="target/$target/release/vpngate"
+          client_gui="crates/vpngate-gui/target/$target/release/vpngate-gui"
           binary="target/$target/release/vpngate-installer"
-          test -x "$binary"
+          test -x "$client_cli" && test -x "$client_gui" && test -x "$binary"
+          "$client_cli" --version
           "$binary" --help
           binary_archs="$(lipo -archs "$binary")"
           case "${{ matrix.arch }}:$binary_archs" in
             arm64:*arm64*|x64:*x86_64*) echo "Installer architecture verified: $binary_archs" ;;
             *) echo "Unexpected installer architecture: $binary_archs" >&2; exit 1 ;;
           esac
+
+          client_archive="$RUNNER_TEMP/vpngate-client-macos-${{ matrix.arch }}.tar.gz"
+          python3 installer-packaging/package_client.py \
+            --repository-root "$GITHUB_WORKSPACE" \
+            --cli "$GITHUB_WORKSPACE/$client_cli" \
+            --gui "$GITHUB_WORKSPACE/$client_gui" \
+            --target "macos-${{ matrix.arch }}" \
+            --version "$desktop_version" \
+            --output "$client_archive"
 
           stage="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}.pkgroot"
           app="$stage/Applications/VPN Gate Connect Installer.app"
@@ -419,7 +512,7 @@ jobs:
           install -m 0755 "$binary" "$contents/MacOS/vpngate-installer"
           install -m 0644 LICENSE "$contents/Resources/LICENSE"
           install -m 0644 assets/vpngate-512.png "$contents/Resources/vpngate-512.png"
-          cat > "$contents/Info.plist" <<'PLIST'
+          cat > "$contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
@@ -427,17 +520,17 @@ jobs:
           <key>CFBundleIdentifier</key><string>net.vpngate.connect.installer</string>
           <key>CFBundleName</key><string>VPN Gate Connect Installer</string>
           <key>CFBundlePackageType</key><string>APPL</string>
-          <key>CFBundleShortVersionString</key><string>0.5.3</string>
-          <key>CFBundleVersion</key><string>0.5.3</string>
+          <key>CFBundleShortVersionString</key><string>$desktop_version</string>
+          <key>CFBundleVersion</key><string>$desktop_version</string>
           <key>LSMinimumSystemVersion</key><string>12.0</string>
           </dict></plist>
           PLIST
           cat > "$contents/Resources/README.txt" <<'EOF'
           VPN Gate Connect Rust installer
 
-          Launch this application to open the installer GUI. The installer downloads the VPN Gate
-          Connect source and builds the client locally. Its temporary Rust toolchain is removed
-          after the build. No compiled client binaries are included in this package.
+          Launch this application to open the installer GUI. It downloads the version-matched
+          prebuilt VPN Gate client archive from GitHub Releases. No source checkout, Rust toolchain,
+          or local client compilation is needed.
 
           For terminal maintenance, use:
             sudo "/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer" uninstall --yes
@@ -450,12 +543,11 @@ jobs:
           /bin/sh -n "$scripts/postinstall"
 
           package="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}.pkg"
-          package_version="0.5.${GITHUB_RUN_NUMBER}"
           pkgbuild \
             --root "$stage" \
             --scripts "$scripts" \
             --identifier "net.vpngate.connect.installer.${{ matrix.arch }}" \
-            --version "$package_version" \
+            --version "$desktop_version" \
             --install-location / \
             --ownership recommended \
             "$package"
@@ -464,9 +556,28 @@ jobs:
           grep -F 'Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer' \
             "$RUNNER_TEMP/macos-pkg-payload.txt"
           if grep -E '(^|/)vpngate(-gui)?$' "$RUNNER_TEMP/macos-pkg-payload.txt"; then
-            echo '::error::macOS package unexpectedly contains a compiled VPN Gate client binary.'
+            echo '::error::macOS installer package unexpectedly embeds client binaries.'
             exit 1
           fi
+
+          smoke_prefix="$RUNNER_TEMP/vpngate-client-smoke-${{ matrix.arch }}"
+          sudo env VPNGATE_CLIENT_PACKAGE="$client_archive" \
+            VPNGATE_CLIENT_PREFIX="$smoke_prefix" VPNGATE_SKIP_OPENVPN=1 \
+            /usr/sbin/installer -pkg "$package" -target /
+          helper="/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer"
+          test -x "$helper"
+          test -x "$smoke_prefix/bin/vpngate"
+          test -x "$smoke_prefix/bin/vpngate-gui"
+          "$helper" verify --prefix "$smoke_prefix" --user-only --skip-deps \
+            > "$RUNNER_TEMP/macos-install-verify.log" 2>&1
+          grep -q 'All manifest-owned files match' "$RUNNER_TEMP/macos-install-verify.log"
+          sudo "$helper" uninstall --prefix "$smoke_prefix" --user-only --skip-deps --yes \
+            > "$RUNNER_TEMP/macos-install-uninstall.log" 2>&1
+          test ! -e "$smoke_prefix/bin/vpngate"
+          test ! -e "$smoke_prefix/bin/vpngate-gui"
+          test ! -e "$smoke_prefix/share/vpngate/installer-manifest.json"
+          sudo rm -rf -- "/Applications/VPN Gate Connect Installer.app"
+          cat "$RUNNER_TEMP/macos-install-verify.log" "$RUNNER_TEMP/macos-install-uninstall.log"
 
       - name: Upload macOS .pkg without an outer artifact ZIP
         uses: actions/upload-artifact@v7
@@ -476,3 +587,68 @@ jobs:
           archive: false
           if-no-files-found: error
           retention-days: 14
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-release-macos-${{ matrix.arch }}
+          path: |
+            ${{ runner.temp }}/vpngate-installer-macos-${{ matrix.arch }}.pkg
+            ${{ runner.temp }}/vpngate-client-macos-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
+  publish-release:
+    if: startsWith(github.ref, 'refs/tags/')
+    needs: [validate, windows-x64, linux-x64, macos]
+    name: Publish versioned GitHub Release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - name: Download the tested release packages
+        uses: actions/download-artifact@v7
+        with:
+          pattern: vpngate-release-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create the versioned GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag="$GITHUB_REF_NAME"
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "::error::GitHub Release $tag already exists; refusing to replace published assets."
+            exit 1
+          fi
+          shopt -s nullglob
+          assets=(release-assets/*)
+          if [[ "${#assets[@]}" -ne 8 ]]; then
+            printf '::error::Expected eight tested release assets, found %s.\n' "${#assets[@]}"
+            printf '%s\n' "${assets[@]}"
+            exit 1
+          fi
+          expected_assets=(
+            vpngate-installer-windows-x64.msi
+            vpngate-client-windows-x64.tar.gz
+            vpngate-installer-linux-x64.run
+            vpngate-client-linux-x64.tar.gz
+            vpngate-installer-macos-x64.pkg
+            vpngate-client-macos-x64.tar.gz
+            vpngate-installer-macos-arm64.pkg
+            vpngate-client-macos-arm64.tar.gz
+          )
+          for expected in "${expected_assets[@]}"; do
+            if [[ ! -f "release-assets/$expected" ]]; then
+              echo "::error::Missing tested release asset: $expected"
+              exit 1
+            fi
+          done
+          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+            --title "VPN Gate Connect $tag" \
+            --generate-notes \
+            --verify-tag

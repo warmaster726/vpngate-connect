@@ -11,7 +11,7 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ProductVersion,
     [Parameter(Mandatory = $true)]
-    [string]$SourceRoot,
+    [string]$ClientPackagePath,
     [Parameter(Mandatory = $true)]
     [string]$TempDirectory
 )
@@ -22,11 +22,11 @@ $InstallerMsi = [System.IO.Path]::GetFullPath($InstallerMsi)
 $WixPath = [System.IO.Path]::GetFullPath($WixPath)
 $MsiCaPath = [System.IO.Path]::GetFullPath($MsiCaPath)
 $PayloadWxsPath = [System.IO.Path]::GetFullPath($PayloadWxsPath)
-$SourceRoot = [System.IO.Path]::GetFullPath($SourceRoot)
+$ClientPackagePath = [System.IO.Path]::GetFullPath($ClientPackagePath)
 $TempDirectory = [System.IO.Path]::GetFullPath($TempDirectory)
 $SourceWxsPath = Join-Path $PSScriptRoot 'VpngateConnect.wxs'
 
-foreach ($path in @($InstallerMsi, $WixPath, $MsiCaPath, $PayloadWxsPath, $SourceWxsPath)) {
+foreach ($path in @($InstallerMsi, $WixPath, $MsiCaPath, $PayloadWxsPath, $ClientPackagePath, $SourceWxsPath)) {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "Required MSI validation input is missing: $path"
     }
@@ -113,6 +113,13 @@ $installActionTarget = [string]$installActionRecord.StringData(1)
 if ($installActionTarget -notmatch '^\[INSTALLDIR\]vpngate-installer\.exe\|') {
     throw "InstallClient does not launch the CLI from INSTALLDIR: $installActionTarget"
 }
+$embeddedClientFiles = @(
+    Get-MsiStringColumn -Database $database `
+        -Query 'SELECT `FileName` FROM `File` WHERE `FileName` LIKE ''%vpngate.exe'' OR `FileName` LIKE ''%vpngate-gui.exe'''
+)
+if ($embeddedClientFiles.Count -gt 0) {
+    throw "The production MSI unexpectedly embeds prebuilt client binaries: $($embeddedClientFiles -join ', ')"
+}
 Write-Host 'Production MSI database verified: InstallerExecutable is a MainFeature file in INSTALLDIR.'
 $fileRecord = $null
 $componentRecord = $null
@@ -150,10 +157,10 @@ function Build-SmokeMsi {
 }
 
 $smokeMsi = Join-Path $TempDirectory 'vpngate-installer-windows-x64-smoke.msi'
-$sourceArguments = "install|--source|$SourceRoot|--user-only|--yes|--skip-openvpn|--skip-deps|--dry-run"
-$uninstallArguments = 'uninstall|--user-only|--yes|--skip-openvpn|--dry-run'
+$installArguments = "install|--client-package|$ClientPackagePath|--user-only|--yes|--skip-openvpn|--skip-deps"
+$uninstallArguments = 'uninstall|--user-only|--yes|--skip-openvpn|--skip-deps'
 Build-SmokeMsi -OutputPath $smokeMsi `
-    -InstallArguments $sourceArguments `
+    -InstallArguments $installArguments `
     -UninstallArguments $uninstallArguments
 
 $msiexec = Join-Path $env:WINDIR 'System32\msiexec.exe'
@@ -163,6 +170,9 @@ if (-not (Test-Path -LiteralPath $msiexec -PathType Leaf)) {
 $installLog = Join-Path $TempDirectory 'vpngate-installer-msi-smoke-install.log'
 $uninstallLog = Join-Path $TempDirectory 'vpngate-installer-msi-smoke-uninstall.log'
 $installedCli = Join-Path $env:LOCALAPPDATA 'VPN Gate Connect\Installer\vpngate-installer.exe'
+$clientPrefix = Join-Path $env:LOCALAPPDATA 'Programs\VPNGate'
+$installedClient = Join-Path $clientPrefix 'vpngate.exe'
+$installedGui = Join-Path $clientPrefix 'vpngate-gui.exe'
 
 function Invoke-SilentMsi {
     param(
@@ -208,11 +218,21 @@ try {
     if ($installText -notmatch '\[MSI\] Running installer CLI action: install ') {
         throw "MSI install did not launch the installer CLI. See $installLog"
     }
-    if ($installText -notmatch '\[CLI\].*\[dry-run\] Source checks passed') {
-        throw "MSI install did not complete the installer CLI dry-run. See $installLog"
+    if ($installText -notmatch '\[CLI\].*Install transaction committed') {
+        throw "MSI install did not commit the prebuilt client package. See $installLog"
     }
     if (-not (Test-Path -LiteralPath $installedCli -PathType Leaf)) {
-        throw "MSI install succeeded but did not place the CLI at its deferred-action path: $installedCli"
+        throw "MSI install did not place its installer helper in INSTALLDIR: $installedCli"
+    }
+    foreach ($clientFile in @($installedClient, $installedGui)) {
+        if (-not (Test-Path -LiteralPath $clientFile -PathType Leaf)) {
+            throw "MSI smoke install did not install the prebuilt client file: $clientFile"
+        }
+    }
+
+    & $installedCli verify --user-only --skip-deps --prefix $clientPrefix
+    if ($LASTEXITCODE -ne 0) {
+        throw "Installer verify failed with exit code $LASTEXITCODE for $clientPrefix"
     }
 
     $uninstallResult = Invoke-SilentMsi -Action uninstall -PackagePath $smokeMsi -LogPath $uninstallLog
@@ -229,11 +249,16 @@ try {
     if ($uninstallText -notmatch '\[MSI\] Running installer CLI action: uninstall ') {
         throw "MSI uninstall did not launch the installer CLI. See $uninstallLog"
     }
-    if ($uninstallText -notmatch '\[CLI\].*No installer manifest was found; no manifest-owned files were removed') {
-        throw "MSI uninstall did not complete the installer CLI dry-run. See $uninstallLog"
+    if ($uninstallText -notmatch '\[CLI\].*Uninstall transaction committed') {
+        throw "MSI uninstall did not commit removal of the prebuilt client package. See $uninstallLog"
     }
     if (Test-Path -LiteralPath $installedCli) {
         throw "MSI uninstall left its installer CLI behind: $installedCli"
+    }
+    foreach ($clientFile in @($installedClient, $installedGui)) {
+        if (Test-Path -LiteralPath $clientFile) {
+            throw "MSI uninstall left a prebuilt client file behind: $clientFile"
+        }
     }
 }
 finally {
@@ -250,5 +275,5 @@ finally {
     }
 }
 
-Write-Host 'MSI install/uninstall smoke test passed with the CLI in dry-run mode.'
+Write-Host 'MSI install/verify/uninstall smoke test passed with a prebuilt client archive.'
 Write-Host "Verbose MSI logs: $installLog and $uninstallLog"

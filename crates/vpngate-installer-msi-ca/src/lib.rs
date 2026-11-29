@@ -28,57 +28,28 @@ fn classify_output(action: ActionKind, line: &str) -> Option<StageUpdate> {
         .unwrap_or(line)
         .to_ascii_lowercase();
     let update = match action {
-        ActionKind::Install if line.contains("downloading source archive") => StageUpdate {
-            message: "Downloading VPN Gate source...",
-            ticks: 100,
-        },
-        ActionKind::Install if line.contains("downloaded") && line.contains("bytes over https") => {
+        ActionKind::Install if line.contains("downloading prebuilt client archive") => {
             StageUpdate {
-                message: "Source downloaded. Preparing files...",
+                message: "Downloading prebuilt VPN Gate client...",
                 ticks: 180,
             }
         }
-        ActionKind::Install if line.contains("extracting source archive") => StageUpdate {
-            message: "Extracting and checking source files...",
-            ticks: 220,
-        },
-        ActionKind::Install if line.contains("source checkout validated") => StageUpdate {
-            message: "Source verified. Preparing build tools...",
-            ticks: 270,
-        },
-        ActionKind::Install if line.contains("preparing an isolated temporary compiler") => {
+        ActionKind::Install if line.contains("downloaded") && line.contains("bytes over https") => {
             StageUpdate {
-                message: "Preparing a temporary Rust toolchain...",
-                ticks: 330,
+                message: "Client package downloaded. Verifying files...",
+                ticks: 300,
             }
         }
-        ActionKind::Install
-            if line.contains("installing stable rust")
-                || line.contains("downloading temporary rust bootstrap")
-                || line.contains("running rustup bootstrap")
-                || line.contains("downloading temporary mingw archive") =>
-        {
-            StageUpdate {
-                message: "Installing temporary build tools...",
-                ticks: 420,
-            }
-        }
-        ActionKind::Install if line.contains("temporary compiler ready") => StageUpdate {
-            message: "Build tools ready. Building the VPN Gate client...",
-            ticks: 520,
+        ActionKind::Install if line.contains("extracting prebuilt client package") => StageUpdate {
+            message: "Extracting prebuilt client package...",
+            ticks: 480,
         },
-        ActionKind::Install if line.contains("building the rust cli") => StageUpdate {
-            message: "Building the VPN Gate command-line client...",
-            ticks: 600,
-        },
-        ActionKind::Install if line.contains("building the rust gui") => StageUpdate {
-            message: "Building the VPN Gate graphical client...",
-            ticks: 770,
+        ActionKind::Install if line.contains("passed integrity checks") => StageUpdate {
+            message: "Client package verified. Installing files...",
+            ticks: 760,
         },
         ActionKind::Install
-            if line.contains("built client binaries")
-                || line.starts_with("[plan] install ")
-                || line.starts_with("[ok] installed ") =>
+            if line.starts_with("[plan] install ") || line.starts_with("[ok] installed ") =>
         {
             StageUpdate {
                 message: "Installing VPN Gate client files...",
@@ -586,59 +557,24 @@ mod tests {
     fn install_output_maps_to_concise_msi_stages() {
         let cases = [
             (
-                "[*] Downloading source archive: https://example.invalid/repo",
-                "Downloading VPN Gate source...",
-                100,
-            ),
-            (
-                "[ok] Downloaded 391921 bytes over HTTPS.",
-                "Source downloaded. Preparing files...",
+                "[*] Downloading prebuilt client archive: https://example.invalid/client.tar.gz",
+                "Downloading prebuilt VPN Gate client...",
                 180,
             ),
             (
-                "[*] Extracting source archive into C:\\Temp\\vpngate",
-                "Extracting and checking source files...",
-                220,
+                "[ok] Downloaded 391921 bytes over HTTPS.",
+                "Client package downloaded. Verifying files...",
+                300,
             ),
             (
-                "[ok] Source checkout validated: C:\\Temp\\vpngate",
-                "Source verified. Preparing build tools...",
-                270,
+                "[*] Extracting prebuilt client package into C:\\Temp\\vpngate",
+                "Extracting prebuilt client package...",
+                480,
             ),
             (
-                "[*] Preparing an isolated temporary compiler; it will be removed after the client build.",
-                "Preparing a temporary Rust toolchain...",
-                330,
-            ),
-            (
-                "[*] Downloading temporary Rust bootstrap from https://example.invalid/rustup-init.exe",
-                "Installing temporary build tools...",
-                420,
-            ),
-            (
-                "[*] Installing stable Rust into C:\\Temp\\rust",
-                "Installing temporary build tools...",
-                420,
-            ),
-            (
-                "[ok] Temporary compiler ready for x86_64-pc-windows-msvc.",
-                "Build tools ready. Building the VPN Gate client...",
-                520,
-            ),
-            (
-                "[*] Building the Rust CLI for x86_64-pc-windows-msvc.",
-                "Building the VPN Gate command-line client...",
-                600,
-            ),
-            (
-                "[*] Building the Rust GUI for x86_64-pc-windows-msvc.",
-                "Building the VPN Gate graphical client...",
-                770,
-            ),
-            (
-                "[ok] Built client binaries in the temporary workspace: C:\\Temp\\build",
-                "Installing VPN Gate client files...",
-                870,
+                "[ok] Prebuilt VPN Gate client package 0.5.3 for windows-x64 passed integrity checks.",
+                "Client package verified. Installing files...",
+                760,
             ),
             (
                 "[stdout] [plan] Install bin/vpngate.exe",
@@ -678,7 +614,10 @@ mod tests {
             })
         );
         assert_eq!(
-            classify_output(ActionKind::Install, "[stderr] [error] build failed"),
+            classify_output(
+                ActionKind::Install,
+                "[stderr] [error] prebuilt package verification failed"
+            ),
             Some(super::StageUpdate {
                 message: "The installer reported an error. See the log for details.",
                 ticks: 950,

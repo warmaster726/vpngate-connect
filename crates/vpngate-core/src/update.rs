@@ -186,10 +186,9 @@ pub fn version_check_urls(slug: &str) -> Vec<String> {
     urls
 }
 
-/// Workflow landing page for installers on `main`; this is not a direct installer URL.
-/// Artifacts are unsigned manual downloads and expire after the workflow retention period.
-pub fn installer_workflow_url(slug: &str) -> String {
-    format!("https://github.com/{slug}/actions/workflows/build-installers.yml?query=branch%3Amain")
+/// Latest public GitHub Release page containing versioned platform installer packages.
+pub fn latest_release_url(slug: &str) -> String {
+    format!("https://github.com/{slug}/releases/latest")
 }
 
 /// Parse a tiny `desktop-version.txt` (`0.2.20`) or `[workspace.package] version`.
@@ -633,10 +632,10 @@ edition = "2024"
     }
 
     #[test]
-    fn installer_workflow_url_is_a_branch_filtered_github_actions_landing_page() {
+    fn latest_release_url_opens_the_permanent_release_page() {
         assert_eq!(
-            installer_workflow_url("warmaster726/vpngate-connect"),
-            "https://github.com/warmaster726/vpngate-connect/actions/workflows/build-installers.yml?query=branch%3Amain"
+            latest_release_url("warmaster726/vpngate-connect"),
+            "https://github.com/warmaster726/vpngate-connect/releases/latest"
         );
     }
 

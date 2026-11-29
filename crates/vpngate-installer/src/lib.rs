@@ -1,10 +1,9 @@
 mod cli;
+mod client_package;
 mod gui;
 mod host;
 mod install;
 mod logger;
-mod source;
-mod toolchain;
 mod transaction;
 
 use clap::Parser;

@@ -33,8 +33,5 @@ sha2.workspace = true
 tar.workspace = true
 tempfile.workspace = true
 
-[target.'cfg(windows)'.dependencies]
-sevenz-rust.workspace = true
-
 [lints]
 workspace = true

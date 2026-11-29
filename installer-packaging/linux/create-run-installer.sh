@@ -7,8 +7,9 @@ usage() {
 Usage: create-run-installer.sh <AppDir> <output.run>
 
 The generated .run file contains the Rust installer application and its runtime
-libraries, but no compiled VPN Gate Connect client binaries. Launching it without
-arguments opens the installer GUI. CLI actions can be passed directly, for example:
+libraries, but no client binaries. The helper downloads the version-matched prebuilt
+client archive during installation; it does not compile the client locally. Launching
+without arguments opens the installer GUI. CLI actions can be passed directly, for example:
 
   ./vpngate-installer-linux-x64.run install --yes
   ./vpngate-installer-linux-x64.run uninstall --yes
