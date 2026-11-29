@@ -661,7 +661,13 @@ mod tests {
             .canonicalize()
             .expect("workspace root should exist");
         let temp = tempfile::tempdir().expect("temporary test directory should be available");
-        let prefix = temp.path().join("client-install");
+        // TMPDIR may be exposed through a symlink (for example /var on macOS).
+        // Validate a prefix under its canonical parent, not through that alias.
+        let temp_root = temp
+            .path()
+            .canonicalize()
+            .expect("temporary test directory should resolve");
+        let prefix = temp_root.join("client-install");
         let lines = RefCell::new(Vec::new());
         let report = |line| lines.borrow_mut().push(line);
         let args = InstallArgs {

@@ -696,9 +696,12 @@ mod tests {
     #[test]
     fn install_verify_upgrade_and_uninstall_are_manifest_scoped() {
         let temp = tempdir().unwrap();
-        let prefix = temp.path().join("prefix");
+        // macOS exposes temporary directories through /var, a symlink to /private/var.
+        // Resolve the test root so this exercises the real directory tree, not that alias.
+        let temp_root = temp.path().canonicalize().unwrap();
+        let prefix = temp_root.join("prefix");
         fs::create_dir_all(&prefix).unwrap();
-        let source = temp.path().join("vpngate");
+        let source = temp_root.join("vpngate");
         fs::write(&source, b"client-binary-v1").unwrap();
         let manifest = manifest_relative_path(&prefix);
         let plan = vec![PlannedFile {
@@ -726,9 +729,11 @@ mod tests {
     #[test]
     fn modified_files_are_preserved_without_force() {
         let temp = tempdir().unwrap();
-        let prefix = temp.path().join("prefix");
+        // Match the canonicalized temp-root handling above; /var is a symlink on macOS.
+        let temp_root = temp.path().canonicalize().unwrap();
+        let prefix = temp_root.join("prefix");
         fs::create_dir_all(&prefix).unwrap();
-        let source = temp.path().join("source");
+        let source = temp_root.join("source");
         fs::write(&source, b"managed").unwrap();
         let plan = vec![PlannedFile {
             relative_path: "bin/vpngate".into(),
