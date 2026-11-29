@@ -6,7 +6,7 @@
            UpgradeCode="c1d25155-2688-41b4-8f00-5171abc46c85"
            Scope="perUser"
            InstallerVersion="500">
-    <SummaryInformation Description="VPN Gate Connect installer helper" Manufacturer="VPN Gate Connect" />
+    <SummaryInformation Description="VPN Gate Connect per-user installer" Manufacturer="VPN Gate Connect" />
     <MajorUpgrade DowngradeErrorMessage="A newer VPN Gate Connect installer is already installed."
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
@@ -21,12 +21,14 @@
 
     <!--
       The generated payload fragment gives every per-user file component an HKCU key path and
-      schedules removal of every created directory. The helper's install operation is transactional;
-      the MSI rollback cleanup is limited to fresh installs so it cannot erase the old client on upgrade.
+      schedules removal of every created directory. It includes CI-built client binaries so the
+      deferred helper needs no network access or target-machine toolchain. The helper's install
+      operation is transactional; MSI rollback cleanup is limited to fresh installs so it cannot
+      erase the old client on upgrade.
     -->
     <CustomAction Id="InstallClient"
                   FileRef="InstallerExecutable"
-                  ExeCommand="install --user-only --yes --remove-toolchain --skip-openvpn"
+                  ExeCommand="install --user-only --yes --no-build --skip-openvpn"
                   Execute="deferred"
                   Impersonate="yes"
                   Return="check" />

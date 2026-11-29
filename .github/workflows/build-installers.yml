@@ -6,18 +6,24 @@ on:
     branches:
       - main
     paths:
-      - 'installer-cpp/**'
-      - 'assets/vpngate-512.png'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'assets/**'
       - 'LICENSE'
+      - 'installer-cpp/**'
       - '.github/workflows/build-installers.yml'
   push:
     branches:
       - feature/cpp-installer
       - main
     paths:
-      - 'installer-cpp/**'
-      - 'assets/vpngate-512.png'
+      - 'Cargo.toml'
+      - 'Cargo.lock'
+      - 'crates/**'
+      - 'assets/**'
       - 'LICENSE'
+      - 'installer-cpp/**'
       - '.github/workflows/build-installers.yml'
 
 permissions:
@@ -34,6 +40,9 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: '3.x'
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
 
       - name: Install Qt 6 for MSVC
         uses: jurplel/install-qt-action@v4
@@ -74,6 +83,25 @@ jobs:
           }
           exit 0
 
+      - name: Build bundled Rust client binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          cargo build --locked --release --target $target --target-dir build/windows-client -p vpngate-cli
+          if ($LASTEXITCODE -ne 0) { throw "Rust CLI build failed with exit code $LASTEXITCODE" }
+          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml `
+            --bin vpngate-gui --target $target --target-dir build/windows-client
+          if ($LASTEXITCODE -ne 0) { throw "Rust GUI build failed with exit code $LASTEXITCODE" }
+
+          $cli = Join-Path $PWD "build/windows-client/$target/release/vpngate.exe"
+          $gui = Join-Path $PWD "build/windows-client/$target/release/vpngate-gui.exe"
+          foreach ($binary in @($cli, $gui)) {
+            if (-not (Test-Path -LiteralPath $binary)) { throw "Missing bundled Windows client binary: $binary" }
+          }
+          & $cli --version
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled vpngate CLI --version smoke test failed.' }
+
       - name: Build single-file MSI
         shell: pwsh
         run: |
@@ -87,11 +115,30 @@ jobs:
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item -LiteralPath $sourceExe -Destination $stage
           Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE')
+
+          # Bundle the exact CI-built Windows client payload. The MSI must not download source
+          # or bootstrap Rust/MinGW on an end user's machine during an upgrade.
+          $payload = Join-Path $stage 'payload'
+          $payloadAssets = Join-Path $payload 'assets'
+          $payloadGuiManifest = Join-Path $payload 'crates/vpngate-gui'
+          $payloadTarget = Join-Path $payload 'target/x86_64-pc-windows-msvc/release'
+          New-Item -ItemType Directory -Path $payload -Force | Out-Null
+          New-Item -ItemType Directory -Path $payloadAssets, $payloadGuiManifest, $payloadTarget -Force | Out-Null
+          Copy-Item -LiteralPath 'Cargo.toml' -Destination (Join-Path $payload 'Cargo.toml')
+          Copy-Item -LiteralPath 'crates/vpngate-gui/Cargo.toml' -Destination (Join-Path $payloadGuiManifest 'Cargo.toml')
+          Copy-Item -LiteralPath 'assets/vpngate.svg' -Destination $payloadAssets
+          Copy-Item -LiteralPath 'assets/vpngate.ico' -Destination $payloadAssets
+          Copy-Item -LiteralPath 'assets/vpngate-256.png' -Destination $payloadAssets
+          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $payload 'LICENSE')
+          $clientTarget = 'build/windows-client/x86_64-pc-windows-msvc/release'
+          Copy-Item -LiteralPath (Join-Path $clientTarget 'vpngate.exe') -Destination $payloadTarget
+          Copy-Item -LiteralPath (Join-Path $clientTarget 'vpngate-gui.exe') -Destination $payloadTarget
           @'
           VPN Gate Connect per-user installer helper
 
-          The MSI runs this helper as a deferred custom action to download the Rust source,
-          build and install the VPN Gate client, and remove a temporary Rust toolchain.
+          The MSI installs the CI-built Windows client binaries from its embedded payload.
+          No source download, Rust toolchain, or native compiler is required on the target PC.
+          CLI output is preserved at %TEMP%\vpngate-installer.log, including on MSI rollback.
           The helper is retained to support MSI uninstall and maintenance.
           '@ | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
 
@@ -102,6 +149,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
           & (Join-Path $stage 'vpngate-installer.exe') --help
           if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows helper --help check failed.' }
+          & (Join-Path $stage 'vpngate-installer.exe') install --user-only --yes --no-build --skip-openvpn --dry-run
+          if ($LASTEXITCODE -ne 0) { throw 'Bundled Windows client dry-run validation failed.' }
 
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'
           python installer-cpp/packaging/windows/generate-payload-wxs.py `

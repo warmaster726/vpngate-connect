@@ -3,6 +3,7 @@
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QDirIterator>
 #include <QFile>
@@ -1340,6 +1341,12 @@ QString defaultPrefix() {
 
 QString defaultSourceDir() {
     QStringList candidates;
+#if defined(Q_OS_WIN)
+    // The Windows MSI ships prebuilt client binaries and the small source-layout marker
+    // files under payload/ beside the helper. This keeps installation offline and avoids
+    // asking end users to bootstrap Rust or a native linker.
+    candidates.append(QDir(QCoreApplication::applicationDirPath()).filePath(QStringLiteral("payload")));
+#endif
     candidates.append(QDir::currentPath());
     candidates.append(QCoreApplication::applicationDirPath());
     for (const QString &candidate : std::as_const(candidates)) {
@@ -1520,7 +1527,7 @@ Result install(const QString &sourceRoot, const QString &prefix, const Options &
             return result;
         }
     }
-    if (options.validateNativeArtifacts && !options.dryRun) {
+    if (options.validateNativeArtifacts && (!options.dryRun || options.noBuild)) {
         for (const PlannedFile &file : files) {
             if (!file.executable || file.generated) {
                 continue;
@@ -2036,13 +2043,45 @@ Result run(const Options &requestedOptions) {
 int runCli(const QStringList &arguments) {
     QTextStream out(stdout);
     QTextStream err(stderr);
+#if defined(Q_OS_WIN)
+    const QString tempDirectory = QStandardPaths::writableLocation(QStandardPaths::TempLocation);
+    QFile logFile(QDir(tempDirectory).filePath(QStringLiteral("vpngate-installer.log")));
+    const bool logEnabled = !tempDirectory.isEmpty()
+        && logFile.open(QIODevice::WriteOnly | QIODevice::Append | QIODevice::Text);
+    QTextStream log(&logFile);
+    if (logEnabled) {
+        log << "\n=== VPN Gate installer CLI ===\n"
+            << "Started: " << QDateTime::currentDateTime().toString(Qt::ISODateWithMs) << '\n'
+            << "Executable: " << QCoreApplication::applicationFilePath() << '\n'
+            << "Arguments: " << arguments.join(QLatin1Char(' ')) << '\n';
+        log.flush();
+    }
+#else
+    const bool logEnabled = false;
+    QTextStream log;
+#endif
+    const auto logText = [&log, logEnabled](const QString &text) {
+        if (logEnabled) {
+            log << text;
+            log.flush();
+        }
+    };
+    const auto finish = [&logText](int exitCode) {
+        logText(QStringLiteral("Exit code: %1\n").arg(exitCode));
+        return exitCode;
+    };
+
     if (arguments.isEmpty() || arguments.contains(QStringLiteral("--help")) || arguments.contains(QStringLiteral("-h"))) {
-        out << helpText();
-        return 0;
+        const QString text = helpText();
+        out << text;
+        logText(text);
+        return finish(0);
     }
     if (arguments.contains(QStringLiteral("--version"))) {
-        out << "vpngate-installer " << QCoreApplication::applicationVersion() << Qt::endl;
-        return 0;
+        const QString text = QStringLiteral("vpngate-installer %1").arg(QCoreApplication::applicationVersion());
+        out << text << Qt::endl;
+        logText(text + QLatin1Char('\n'));
+        return finish(0);
     }
 
     Options options;
@@ -2065,8 +2104,10 @@ int runCli(const QStringList &arguments) {
     } else if (action == QStringLiteral("verify")) {
         options.action = Action::Verify;
     } else {
-        err << "[error] Unknown action: " << action << Qt::endl << helpText();
-        return 2;
+        const QString text = QStringLiteral("[error] Unknown action: %1\n%2").arg(action, helpText());
+        err << text;
+        logText(text);
+        return finish(2);
     }
 
     bool machineProgress = false;
@@ -2110,8 +2151,10 @@ int runCli(const QStringList &arguments) {
                    || flag == QStringLiteral("--cache-dir") || flag == QStringLiteral("--target-home")
                    || flag == QStringLiteral("--repo") || flag == QStringLiteral("--branch")) {
             if (index >= arguments.size()) {
-                err << "[error] " << argument << " requires a value." << Qt::endl;
-                return 2;
+                const QString text = QStringLiteral("[error] %1 requires a value.").arg(argument);
+                err << text << Qt::endl;
+                logText(text + QLatin1Char('\n'));
+                return finish(2);
             }
             const QString value = arguments[index++];
             if (flag == QStringLiteral("--source")) {
@@ -2128,28 +2171,34 @@ int runCli(const QStringList &arguments) {
                 options.branchName = value;
             }
         } else {
-            err << "[error] Unknown option: " << argument << Qt::endl;
-            return 2;
+            const QString text = QStringLiteral("[error] Unknown option: %1").arg(argument);
+            err << text << Qt::endl;
+            logText(text + QLatin1Char('\n'));
+            return finish(2);
         }
     }
 
-    options.progress = [&out, machineProgress](int completed, int total, const QString &phase) {
+    options.progress = [&out, machineProgress, &logText](int completed, int total, const QString &phase) {
         QString safePhase = phase;
         safePhase.replace(QLatin1Char('\t'), QLatin1Char(' '));
         safePhase.replace(QLatin1Char('\n'), QLatin1Char(' '));
         safePhase.replace(QLatin1Char('\r'), QLatin1Char(' '));
+        QString line;
         if (machineProgress) {
-            out << "@@PROGRESS\t" << completed << '\t' << total << '\t' << safePhase << Qt::endl;
+            line = QStringLiteral("@@PROGRESS\t%1\t%2\t%3").arg(completed).arg(total).arg(safePhase);
         } else {
-            out << '[' << completed << '/' << total << "] " << safePhase << Qt::endl;
+            line = QStringLiteral("[%1/%2] %3").arg(completed).arg(total).arg(safePhase);
         }
+        out << line << Qt::endl;
+        logText(line + QLatin1Char('\n'));
     };
 
     const Result result = run(options);
     for (const QString &line : result.output) {
         out << line << Qt::endl;
+        logText(line + QLatin1Char('\n'));
     }
-    return result.exitCode;
+    return finish(result.exitCode);
 }
 
 } // namespace vpngate::installer
