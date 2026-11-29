@@ -1,0 +1,40 @@
+[package]
+name = "vpngate-installer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+description = "Rust installer and maintenance GUI for VPN Gate Connect"
+publish = false
+
+[[bin]]
+name = "vpngate-installer"
+path = "src/main.rs"
+
+[[bin]]
+name = "vpngate-installer-gui"
+path = "src/bin/vpngate-installer-gui.rs"
+required-features = ["gui-subsystem"]
+
+[features]
+gui-subsystem = []
+
+[dependencies]
+anyhow.workspace = true
+clap.workspace = true
+eframe.workspace = true
+flate2.workspace = true
+libc.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tar.workspace = true
+tempfile.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+sevenz-rust.workspace = true
+
+[lints]
+workspace = true

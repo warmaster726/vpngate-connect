@@ -40,19 +40,19 @@ The installers are published as **unsigned GitHub Actions artifacts**, not as pe
 
 Available packages:
 
-- **Linux x64:** `vpngate-installer-linux-x64-run` — mark the downloaded `.run` executable and launch it:
+- **Linux x64:** `vpngate-installer-linux-x64-run` — mark the downloaded `.run` executable and launch it to open the installer GUI:
   ```bash
   chmod +x vpngate-installer-linux-x64.run
   ./vpngate-installer-linux-x64.run
   ```
-  To uninstall, run the same file with the `uninstall` argument: `./vpngate-installer-linux-x64.run uninstall`.
-- **Windows x64:** `vpngate-installer-windows-x64-msi` — download and run the MSI. Uninstall through **Settings → Apps → Installed apps**.
-- **macOS Intel:** `vpngate-installer-macos-x64-pkg`; **Apple Silicon:** `vpngate-installer-macos-arm64-pkg` — download the package matching the Mac and open it. These packages are unsigned, so macOS may require explicit approval before opening. To uninstall the client, run:
+  The GUI installs per-user. For a confirmed system-wide CLI install or uninstall, use `sudo ./vpngate-installer-linux-x64.run install --yes` or `sudo ./vpngate-installer-linux-x64.run uninstall --yes`.
+- **Windows x64:** `vpngate-installer-windows-x64-msi` — download and run the MSI. It builds and installs the client per-user. The Start Menu entry **VPN Gate Connect Installer** opens the Rust installer GUI; uninstall the client and helper through **Settings → Apps → Installed apps**.
+- **macOS Intel:** `vpngate-installer-macos-x64-pkg`; **Apple Silicon:** `vpngate-installer-macos-arm64-pkg` — download the package matching the Mac and open it. These unsigned packages install the client with the system workflow and leave **VPN Gate Connect Installer.app** in `/Applications` for later GUI maintenance. To uninstall the client from Terminal, run:
   ```bash
-  sudo "/Library/Application Support/VPN Gate Connect Installer/vpngate-installer.app/Contents/MacOS/vpngate-installer" uninstall --yes
+  sudo "/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer" uninstall --yes
   ```
 
-The current workflow provides Linux and Windows x64 packages and macOS x64/arm64 packages. Linux ARM64 and Windows ARM64 users can build from source using the instructions below.
+All packages contain only the Rust installer application and its packaging metadata—**no compiled VPN Gate Connect client CLI or GUI binaries**. During installation the helper downloads the client source and builds it on the target machine, reusing a compatible local toolchain or creating an isolated temporary toolchain that is removed after the build. The current workflow provides Linux and Windows x64 packages and macOS x64/arm64 packages. Linux ARM64 and Windows ARM64 users can build from source using the instructions below.
 
 ---
 
@@ -93,7 +93,7 @@ Only the GUI uses the per-user OS-backed singleton lock. GUI command actions run
 
 The GUI checks for desktop updates anonymously at startup and after diagnostics. If a newer version is available, the GUI or interactive CLI offers to open the GitHub Actions installer workflow; choose the latest successful `main` run and download the matching platform artifact. The updater does **not** download or execute an installer automatically. Artifacts are unsigned, expire after 14 days, and are not permanent release downloads. `vpngate update -y` opens the workflow without a confirmation prompt. Privileged actions use Windows UAC, macOS authorization, or Linux `pkexec` where available. If a Linux system has no polkit agent, run a privileged CLI command from a terminal with `sudo` when required (for example, `sudo vpngate connect -c JP`).
 
-The C++ platform installers build and install both the CLI service and native GUI. Linux installs the native GUI desktop entry; Windows creates one **VPN Gate Connect** GUI Start Menu shortcut. No GTK/VTE launcher is built or installed; the `vpngate` command remains available for CLI operations.
+The Rust platform installers download the client source and build both the CLI service and native GUI on the target machine. Linux installs the native GUI desktop entry; Windows creates one **VPN Gate Connect** GUI Start Menu shortcut. No GTK/VTE launcher is built or installed; the `vpngate` command remains available for CLI operations. Installer packages contain no compiled VPN Gate client binaries.
 
 Build manually from a local clone:
 
@@ -141,15 +141,16 @@ vpngate-connect/
 │   ├── vpngate-core/      # Pure-Rust discovery, Official Mirrors, DoH, IKEv1/XFRM & desktop tunnel engine
 │   ├── vpngate-cli/       # `vpngate` CLI command service for GUI and scripted use
 │   └── vpngate-gui/       # Native eframe/egui GUI (`vpngate-gui`, separate Cargo workspace)
-├── installer-cpp/         # Qt platform-installer helper and retained packaging/build helpers
+├── crates/vpngate-installer/ # Rust CLI and GUI installer; builds the client from source on the host
+├── installer-packaging/    # Windows MSI, Linux .run, and macOS .pkg packaging recipes
 ├── .github/workflows/
-│   └── build-installers.yml # Builds unsigned platform installer artifacts (14-day retention)
+│   └── build-installers.yml # Builds unsigned Rust installer artifacts (14-day retention)
 ├── assets/                 # Desktop app icon (gate mark, no VG glyph) — SVG / PNG / Windows ICO
 ├── vpngate-gui.desktop     # Native VPN Gate Connect desktop entry
 └── web/                    # Isolated Cloudflare Workers Web Profile Portal (.mobileconfig & .ovpn export)
 ```
 
-> **Isolation Note:** `web/` is a standalone Cloudflare Worker (`workers-rs` + the HTML/JS console in `web/assets/`). The C++ platform-installer helper downloads the source and builds `vpngate-cli` and the separate `vpngate-gui` workspace; it does not build, run, or copy `web/`. The root Cargo workspace **excludes** it.
+> **Isolation Note:** `web/` is a standalone Cloudflare Worker (`workers-rs` + the HTML/JS console in `web/assets/`). The Rust platform-installer downloads the client source and builds `vpngate-cli` and the separate `vpngate-gui` workspace; it does not build, run, or copy `web/`. The root Cargo workspace **excludes** it.
 ---
 
 ## Attribution & Academic Credit

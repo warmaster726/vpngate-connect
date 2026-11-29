@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/vpngate-core",
     "crates/vpngate-cli",
+    "crates/vpngate-installer",
 ]
 exclude = ["web"]
 
@@ -19,7 +20,11 @@ keywords = ["vpn", "vpngate", "l2tp", "ipsec", "openvpn"]
 categories = ["command-line-utilities", "network-programming"]
 
 [workspace.dependencies]
+anyhow = "1.0"
 aes = "0.8"
+clap = { version = "4.5", features = ["derive"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+flate2 = "1.1"
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }
 cipher = "0.4"
@@ -31,12 +36,16 @@ md-5 = "0.10"
 num-bigint = "0.4"
 rand = "0.8"
 regex = "1.11"
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "gzip"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "gzip"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"
+sha2 = "0.10"
 subtle = "2.6"
+tar = "0.4"
+tempfile = "3.20"
 thiserror = "2.0"
+sevenz-rust = { version = "0.6.1", default-features = false }
 tokio = { version = "1.43", features = ["rt-multi-thread", "net", "time", "sync", "fs", "process", "signal", "macros"] }
 
 [workspace.lints.rust]

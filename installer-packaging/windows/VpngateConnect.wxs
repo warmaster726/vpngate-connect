@@ -6,7 +6,7 @@
            UpgradeCode="c1d25155-2688-41b4-8f00-5171abc46c85"
            Scope="perUser"
            InstallerVersion="500">
-    <SummaryInformation Description="VPN Gate Connect per-user installer" Manufacturer="VPN Gate Connect" />
+    <SummaryInformation Description="VPN Gate Connect per-user Rust installer" Manufacturer="VPN Gate Connect" />
     <MajorUpgrade DowngradeErrorMessage="A newer VPN Gate Connect installer is already installed."
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
@@ -16,28 +16,41 @@
         <Directory Id="INSTALLDIR" Name="Installer" />
       </Directory>
     </StandardDirectory>
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="InstallerProgramMenuFolder" Name="VPN Gate Connect Installer" />
+    </StandardDirectory>
 
-    <Feature Id="MainFeature" Title="VPN Gate Connect Installer" Level="1" />
+    <Feature Id="MainFeature" Title="VPN Gate Connect Installer" Level="1">
+      <ComponentRef Id="InstallerShortcutComponent" />
+    </Feature>
+
+    <Component Id="InstallerShortcutComponent"
+               Directory="InstallerProgramMenuFolder"
+               Guid="273a6eaa-9ae9-5771-bfab-8e516cd6274a">
+      <Shortcut Id="InstallerGuiShortcut"
+                Name="VPN Gate Connect Installer"
+                Target="[INSTALLDIR]vpngate-installer-gui.exe"
+                WorkingDirectory="INSTALLDIR" />
+      <RemoveFolder Id="RemoveInstallerProgramMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKCU"
+                     Key="Software\VPN Gate Connect\Installer\Shortcuts"
+                     Name="GUI"
+                     Type="integer"
+                     Value="1"
+                     KeyPath="yes" />
+    </Component>
 
     <!--
-      The generated payload fragment gives every per-user file component an HKCU key path and
-      schedules removal of every created directory. It includes CI-built client binaries so the
-      deferred helper needs no network access or target-machine toolchain. The helper's install
-      operation is transactional; MSI rollback cleanup is limited to fresh installs so it cannot
-      erase the old client on upgrade.
+      The generated fragment contains only the Rust installer CLI and GUI, its license, and
+      documentation. The installer downloads and builds the VPN Gate client source on the target
+      machine; no compiled VPN Gate Connect client binary is embedded in this MSI.
     -->
     <CustomAction Id="InstallClient"
                   FileRef="InstallerExecutable"
-                  ExeCommand="install --user-only --yes --no-build --skip-openvpn"
+                  ExeCommand="install --user-only --yes --skip-openvpn --remove-toolchain"
                   Execute="deferred"
                   Impersonate="yes"
                   Return="check" />
-    <CustomAction Id="RollbackInstallClient"
-                  FileRef="InstallerExecutable"
-                  ExeCommand="uninstall --user-only --yes --skip-openvpn"
-                  Execute="rollback"
-                  Impersonate="yes"
-                  Return="ignore" />
     <CustomAction Id="UninstallClient"
                   FileRef="InstallerExecutable"
                   ExeCommand="uninstall --user-only --yes --skip-openvpn"
@@ -46,9 +59,6 @@
                   Return="check" />
 
     <InstallExecuteSequence>
-      <Custom Action="RollbackInstallClient"
-              Before="InstallClient"
-              Condition="NOT Installed AND NOT WIX_UPGRADE_DETECTED" />
       <Custom Action="InstallClient" After="InstallFiles" Condition="NOT Installed" />
       <Custom Action="UninstallClient" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
     </InstallExecuteSequence>

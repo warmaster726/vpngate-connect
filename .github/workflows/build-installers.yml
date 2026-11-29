@@ -8,10 +8,11 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'crates/**'
       - 'assets/**'
       - 'LICENSE'
-      - 'installer-cpp/**'
+      - 'installer-packaging/**'
       - '.github/workflows/build-installers.yml'
   push:
     branches:
@@ -20,10 +21,11 @@ on:
     paths:
       - 'Cargo.toml'
       - 'Cargo.lock'
+      - 'rust-toolchain.toml'
       - 'crates/**'
       - 'assets/**'
       - 'LICENSE'
-      - 'installer-cpp/**'
+      - 'installer-packaging/**'
       - '.github/workflows/build-installers.yml'
 
 permissions:
@@ -36,7 +38,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
-      - name: Set up Python for MSI payload generation
+
+      - name: Set up Python for WiX payload authoring
         uses: actions/setup-python@v6
         with:
           python-version: '3.x'
@@ -44,131 +47,88 @@ jobs:
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Qt 6 for MSVC
-        uses: jurplel/install-qt-action@v4
-        with:
-          # aqtinstall 3.3.x used by this action cannot yet resolve Qt 6.11+ Windows paths.
-          version: '>=6.8.0,<6.11.0'
-          host: windows
-          target: desktop
-          arch: win64_msvc2022_64
-          cache: true
+      - name: Check Rust formatting
+        run: cargo fmt --package vpngate-installer -- --check
 
-      - name: Configure
-        shell: pwsh
-        run: >-
-          cmake -S installer-cpp -B build/windows
-          -G "Visual Studio 17 2022" -A x64
-          "-DCMAKE_PREFIX_PATH=$env:QT_ROOT_DIR"
-          -DBUILD_TESTING=ON
+      - name: Run installer tests
+        run: cargo test --locked -p vpngate-installer
 
-      - name: Build Release
-        run: cmake --build build/windows --config Release --parallel
-
-      - name: Run tests
-        id: windows-tests
-        run: ctest --test-dir build/windows -C Release --output-on-failure
-
-      - name: Expose Windows test diagnostics
-        if: failure() && steps.windows-tests.outcome == 'failure'
-        shell: pwsh
-        run: |
-          $lines = & ctest --test-dir build/windows -C Release --output-on-failure --verbose 2>&1
-          $testExit = $LASTEXITCODE
-          $details = ($lines | ForEach-Object { [string]$_ }) -join "`n"
-          $details = $details -replace '%', '%25' -replace "`r", '%0D' -replace "`n", '%0A'
-          if ($details) { Write-Output "::error title=Windows test diagnostics::$details" }
-          if ($testExit -eq 0) {
-            Write-Output '::warning title=Windows test diagnostics::CTest passed on diagnostic retry; failure may be transient.'
-          }
-          exit 0
-
-      - name: Build bundled Rust client binaries
+      - name: Build Windows installer CLI
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $target = 'x86_64-pc-windows-msvc'
-          cargo build --locked --release --target $target --target-dir build/windows-client -p vpngate-cli
-          if ($LASTEXITCODE -ne 0) { throw "Rust CLI build failed with exit code $LASTEXITCODE" }
-          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml `
-            --bin vpngate-gui --target $target --target-dir build/windows-client
-          if ($LASTEXITCODE -ne 0) { throw "Rust GUI build failed with exit code $LASTEXITCODE" }
+          cargo build --locked --release --package vpngate-installer --bin vpngate-installer --target $target
+          if ($LASTEXITCODE -ne 0) { throw "Installer CLI build failed with exit code $LASTEXITCODE" }
+          cargo build --locked --release --package vpngate-installer --bin vpngate-installer-gui `
+            --features gui-subsystem --target $target
+          if ($LASTEXITCODE -ne 0) { throw "Installer GUI build failed with exit code $LASTEXITCODE" }
 
-          $cli = Join-Path $PWD "build/windows-client/$target/release/vpngate.exe"
-          $gui = Join-Path $PWD "build/windows-client/$target/release/vpngate-gui.exe"
+          $release = Join-Path $PWD "target/$target/release"
+          $cli = Join-Path $release 'vpngate-installer.exe'
+          $gui = Join-Path $release 'vpngate-installer-gui.exe'
           foreach ($binary in @($cli, $gui)) {
-            if (-not (Test-Path -LiteralPath $binary)) { throw "Missing bundled Windows client binary: $binary" }
+            if (-not (Test-Path -LiteralPath $binary)) { throw "Missing Rust installer executable: $binary" }
           }
           & $cli --version
-          if ($LASTEXITCODE -ne 0) { throw 'Bundled vpngate CLI --version smoke test failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Installer CLI --version smoke test failed.' }
+          & $cli install --source $PWD --prefix (Join-Path $env:RUNNER_TEMP 'vpngate-installer-smoke') `
+            --user-only --skip-openvpn --skip-deps --dry-run
+          if ($LASTEXITCODE -ne 0) { throw 'Installer source-build dry-run check failed.' }
 
-      - name: Build single-file MSI
+      - name: Stage installer-only MSI payload
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $qtRoot = $env:QT_ROOT_DIR
-          if (-not $qtRoot) { throw 'Qt installer did not set QT_ROOT_DIR.' }
-          $sourceExe = Join-Path $PWD 'build/windows/Release/vpngate-installer.exe'
-          if (-not (Test-Path -LiteralPath $sourceExe)) { throw "Missing executable: $sourceExe" }
-
+          $target = 'x86_64-pc-windows-msvc'
+          $release = Join-Path $PWD "target/$target/release"
           $stage = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64'
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          Copy-Item -LiteralPath $sourceExe -Destination $stage
-          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $stage 'LICENSE')
-
-          # Bundle the exact CI-built Windows client payload. The MSI must not download source
-          # or bootstrap Rust/MinGW on an end user's machine during an upgrade.
-          $payload = Join-Path $stage 'payload'
-          $payloadAssets = Join-Path $payload 'assets'
-          $payloadGuiManifest = Join-Path $payload 'crates/vpngate-gui'
-          $payloadTarget = Join-Path $payload 'target/x86_64-pc-windows-msvc/release'
-          New-Item -ItemType Directory -Path $payload -Force | Out-Null
-          New-Item -ItemType Directory -Path $payloadAssets, $payloadGuiManifest, $payloadTarget -Force | Out-Null
-          Copy-Item -LiteralPath 'Cargo.toml' -Destination (Join-Path $payload 'Cargo.toml')
-          Copy-Item -LiteralPath 'crates/vpngate-gui/Cargo.toml' -Destination (Join-Path $payloadGuiManifest 'Cargo.toml')
-          Copy-Item -LiteralPath 'assets/vpngate.svg' -Destination $payloadAssets
-          Copy-Item -LiteralPath 'assets/vpngate.ico' -Destination $payloadAssets
-          Copy-Item -LiteralPath 'assets/vpngate-256.png' -Destination $payloadAssets
-          Copy-Item -LiteralPath 'LICENSE' -Destination (Join-Path $payload 'LICENSE')
-          $clientTarget = 'build/windows-client/x86_64-pc-windows-msvc/release'
-          Copy-Item -LiteralPath (Join-Path $clientTarget 'vpngate.exe') -Destination $payloadTarget
-          Copy-Item -LiteralPath (Join-Path $clientTarget 'vpngate-gui.exe') -Destination $payloadTarget
+          Copy-Item -LiteralPath (Join-Path $release 'vpngate-installer.exe') -Destination $stage
+          Copy-Item -LiteralPath (Join-Path $release 'vpngate-installer-gui.exe') -Destination $stage
+          Copy-Item -LiteralPath 'assets/vpngate.ico' -Destination $stage
+          Copy-Item -LiteralPath 'LICENSE' -Destination $stage
           @'
-          VPN Gate Connect per-user installer helper
+          VPN Gate Connect Rust installer
 
-          The MSI installs the CI-built Windows client binaries from its embedded payload.
-          No source download, Rust toolchain, or native compiler is required on the target PC.
-          CLI output is preserved at %TEMP%\vpngate-installer.log, including on MSI rollback.
-          The helper is retained to support MSI uninstall and maintenance.
+          This MSI installs the Rust installer CLI and GUI only. The installer downloads the
+          VPN Gate Connect source and builds the client locally on the target PC. A temporary
+          Rust/MinGW toolchain is removed after the build. No compiled VPN Gate client binaries
+          are embedded in this MSI.
+
+          CLI log: %TEMP%\vpngate-installer.log
           '@ | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
 
-          $windeployqt = Join-Path $qtRoot 'bin/windeployqt.exe'
-          if (-not (Test-Path -LiteralPath $windeployqt)) { throw "Missing windeployqt: $windeployqt" }
-          & $windeployqt --release --compiler-runtime --no-translations `
-            --dir $stage (Join-Path $stage 'vpngate-installer.exe')
-          if ($LASTEXITCODE -ne 0) { throw "windeployqt failed with exit code $LASTEXITCODE" }
-          & (Join-Path $stage 'vpngate-installer.exe') --help
-          if ($LASTEXITCODE -ne 0) { throw 'Packaged Windows helper --help check failed.' }
-          & (Join-Path $stage 'vpngate-installer.exe') install --user-only --yes --no-build --skip-openvpn --dry-run
-          if ($LASTEXITCODE -ne 0) { throw 'Bundled Windows client dry-run validation failed.' }
+          $forbidden = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
+            $_.Name -match '^(vpngate|vpngate-gui)\.exe$'
+          }
+          if ($forbidden) { throw "Refusing to package compiled VPN Gate client binaries: $($forbidden.FullName -join ', ')" }
 
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'
-          python installer-cpp/packaging/windows/generate-payload-wxs.py `
+          python installer-packaging/windows/generate-payload-wxs.py `
             --payload-dir $stage --output $payloadWxs
-          if ($LASTEXITCODE -ne 0) { throw 'Could not generate WiX payload authoring.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not generate WiX installer payload authoring.' }
+          $payloadText = Get-Content -LiteralPath $payloadWxs -Raw
+          if ($payloadText -match '(?im)[\\/]vpngate(-gui)?\.exe(["\\])') {
+            throw 'Generated MSI authoring unexpectedly references a compiled client binary.'
+          }
 
-          # WiX 7 adds a mandatory OSMF EULA acceptance; stay on the compatible 6.x line.
+      - name: Build Windows MSI
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # WiX 7 adds a mandatory EULA acceptance; keep the MSI toolchain on WiX 6.
           dotnet tool install --global wix --version '6.*'
           if ($LASTEXITCODE -ne 0) { throw 'Could not install the latest WiX 6.x Toolset.' }
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           if (-not (Test-Path -LiteralPath $wix)) { throw "Missing WiX executable: $wix" }
 
           $msi = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64.msi'
-          $productVersion = "0.1.$env:GITHUB_RUN_NUMBER"
+          $productVersion = "0.5.$env:GITHUB_RUN_NUMBER"
           $wixArgs = @(
             'build',
-            'installer-cpp/packaging/windows/VpngateConnect.wxs',
-            $payloadWxs,
+            'installer-packaging/windows/VpngateConnect.wxs',
+            (Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'),
             '-arch', 'x64',
             '-d', "ProductVersion=$productVersion",
             '-o', $msi
@@ -193,54 +153,29 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Install build and packaging dependencies
+      - name: Install native Rust GUI build dependencies
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            build-essential cmake ninja-build curl file patchelf desktop-file-utils
+            build-essential pkg-config curl file patchelf desktop-file-utils \
+            libwayland-dev libwayland-cursor0 libwayland-egl1 \
+            libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libfontconfig1-dev
 
-      - name: Install latest compatible Qt 6
-        uses: jurplel/install-qt-action@v4
-        with:
-          version: '>=6.4.0,<7.0.0'
-          host: linux
-          target: desktop
-          arch: linux_gcc_64
-          cache: true
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Configure
-        run: >-
-          cmake -S installer-cpp -B build/linux -G Ninja
-          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
+      - name: Check Rust formatting
+        run: cargo fmt --package vpngate-installer -- --check
 
-      - name: Build Release
-        id: linux-build
-        run: cmake --build build/linux --parallel
+      - name: Run installer tests
+        run: cargo test --locked -p vpngate-installer
 
-      - name: Expose Linux compiler diagnostics
-        if: failure() && steps.linux-build.outcome == 'failure'
-        shell: bash
-        run: |
-          set +e
-          cmake --build build/linux --parallel --verbose > "$RUNNER_TEMP/linux-build-diagnostics.log" 2>&1
-          build_exit=$?
-          diagnostics=$(tail -n 80 "$RUNNER_TEMP/linux-build-diagnostics.log")
-          diagnostics=${diagnostics//%/%25}
-          diagnostics=${diagnostics//$'\r'/%0D}
-          diagnostics=${diagnostics//$'\n'/%0A}
-          if [ -n "$diagnostics" ]; then
-            echo "::error title=Linux compiler diagnostics::$diagnostics"
-          fi
-          if [ "$build_exit" -eq 0 ]; then
-            echo '::warning title=Linux compiler diagnostic::Build passed on diagnostic retry; failure may be transient.'
-          fi
-          exit 0
+      - name: Build Linux installer
+        run: cargo build --locked --release --package vpngate-installer --bin vpngate-installer
 
-      - name: Run tests
-        run: ctest --test-dir build/linux --output-on-failure
-
-      - name: Build single-file Linux installer
+      - name: Build Linux AppDir and self-extracting installer
         shell: bash
         run: |
           set -euo pipefail
@@ -249,7 +184,7 @@ jobs:
             "$appdir/usr/share/applications" \
             "$appdir/usr/share/icons/hicolor/512x512/apps" \
             "$appdir/usr/share/licenses/vpngate-installer"
-          install -m 0755 build/linux/vpngate-installer "$appdir/usr/bin/vpngate-installer"
+          install -m 0755 target/release/vpngate-installer "$appdir/usr/bin/vpngate-installer"
           install -m 0644 assets/vpngate-512.png \
             "$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-installer.png"
           install -m 0644 LICENSE "$appdir/usr/share/licenses/vpngate-installer/LICENSE"
@@ -266,37 +201,53 @@ jobs:
           curl --fail --location --retry 3 \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
             --output "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
-          curl --fail --location --retry 3 \
-            https://github.com/linuxdeploy/linuxdeploy-plugin-qt/releases/download/continuous/linuxdeploy-plugin-qt-x86_64.AppImage \
-            --output "$RUNNER_TEMP/linuxdeploy-plugin-qt-x86_64.AppImage"
-          chmod +x "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage" \
-            "$RUNNER_TEMP/linuxdeploy-plugin-qt-x86_64.AppImage"
-          mkdir -p "$RUNNER_TEMP/linuxdeploy-tools"
-          cp "$RUNNER_TEMP/linuxdeploy-plugin-qt-x86_64.AppImage" \
-            "$RUNNER_TEMP/linuxdeploy-tools/linuxdeploy-plugin-qt"
-          chmod +x "$RUNNER_TEMP/linuxdeploy-tools/linuxdeploy-plugin-qt"
-          export PATH="$RUNNER_TEMP/linuxdeploy-tools:$PATH"
+          chmod +x "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
           export APPIMAGE_EXTRACT_AND_RUN=1
-          export QMAKE="$(command -v qmake6 || command -v qmake)"
-          test -n "$QMAKE"
+          deploy_args=(
+            --appdir "$appdir"
+            --executable "$appdir/usr/bin/vpngate-installer"
+            --desktop-file "$appdir/usr/share/applications/vpngate-installer.desktop"
+            --icon-file "$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-installer.png"
+          )
+          # Several eframe/winit backends load these libraries with dlopen(), so
+          # they are absent from DT_NEEDED and must be added explicitly.
+          for soname in \
+            libwayland-client.so.0 libwayland-cursor.so.0 libwayland-egl.so.1 \
+            libxkbcommon.so.0 libxkbcommon-x11.so.0 \
+            libX11.so.6 libXcursor.so.1 libXi.so.6 libXrandr.so.2 libXinerama.so.1 \
+            libEGL.so.1 libGL.so.1 libfontconfig.so.1 libfreetype.so.6; do
+            library="$(/sbin/ldconfig -p | awk -v name="$soname" '$1 == name { print $NF; exit }')"
+            if [[ -z "$library" ]]; then
+              echo "::error::Required installer GUI runtime library not found: $soname"
+              exit 1
+            fi
+            deploy_args+=(--library "$library")
+          done
+          "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage" "${deploy_args[@]}"
 
-          "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage" \
-            --appdir "$appdir" \
-            --executable "$appdir/usr/bin/vpngate-installer" \
-            --desktop-file "$appdir/usr/share/applications/vpngate-installer.desktop" \
-            --icon-file "$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-installer.png" \
-            --plugin qt
           test -x "$appdir/AppRun"
           "$appdir/AppRun" --help
+          if find "$appdir" -type f \( -name vpngate -o -name vpngate-gui \) -print -quit | grep -q .; then
+            echo '::error::Installer AppDir unexpectedly contains a compiled client binary.'
+            exit 1
+          fi
+
+          smoke_prefix="$RUNNER_TEMP/vpngate-installer-smoke-prefix"
+          "$appdir/AppRun" install --source "$GITHUB_WORKSPACE" \
+            --prefix "$smoke_prefix" --user-only --skip-deps --dry-run \
+            > "$RUNNER_TEMP/linux-appdir-smoke.log" 2>&1
+          grep -q '\[plan\] Would build vpngate and vpngate-gui from the downloaded Rust source' \
+            "$RUNNER_TEMP/linux-appdir-smoke.log"
 
           installer="$RUNNER_TEMP/vpngate-installer-linux-x64.run"
-          sh installer-cpp/packaging/linux/create-run-installer.sh "$appdir" "$installer"
+          sh installer-packaging/linux/create-run-installer.sh "$appdir" "$installer"
           test -x "$installer"
-          "$installer" --dry-run --skip-deps > "$RUNNER_TEMP/linux-run-smoke.log" 2>&1 || {
-            cat "$RUNNER_TEMP/linux-run-smoke.log"
-            exit 1
-          }
-          grep -q '\[plan\] Would build the Rust CLI and GUI with Cargo first' "$RUNNER_TEMP/linux-run-smoke.log"
+          "$installer" --help
+          "$installer" install --source "$GITHUB_WORKSPACE" \
+            --prefix "$smoke_prefix" --user-only --skip-deps --dry-run \
+            > "$RUNNER_TEMP/linux-run-smoke.log" 2>&1
+          grep -q '\[plan\] Would build vpngate and vpngate-gui from the downloaded Rust source' \
+            "$RUNNER_TEMP/linux-run-smoke.log"
           cat "$RUNNER_TEMP/linux-run-smoke.log"
 
       - name: Upload Linux .run without an outer artifact ZIP
@@ -323,20 +274,16 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Install Qt 6 and Ninja
-        uses: jurplel/install-qt-action@v4
-        with:
-          # macOS 26 needs Qt 6.9+ because newer Qt drops the removed AGL framework.
-          version: '>=6.9.0,<7.0.0'
-          host: mac
-          target: desktop
-          arch: clang_64
-          cache: true
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
 
-      - name: Install Ninja
-        run: brew list --versions ninja >/dev/null 2>&1 || brew install ninja
+      - name: Check Rust formatting
+        run: cargo fmt --package vpngate-installer -- --check
 
-      - name: Verify runner architecture
+      - name: Run installer tests
+        run: cargo test --locked -p vpngate-installer
+
+      - name: Verify native runner architecture
         shell: bash
         run: |
           actual="$(uname -m)"
@@ -345,115 +292,65 @@ jobs:
             *) echo "Expected ${{ matrix.arch }}, got $actual" >&2; exit 1 ;;
           esac
 
-      - name: Configure
-        run: >-
-          cmake -S installer-cpp -B "build/macos-${{ matrix.arch }}" -G Ninja
-          -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
-          "-DCMAKE_PREFIX_PATH=$QT_ROOT_DIR"
-          "-DCMAKE_OSX_ARCHITECTURES=$(uname -m)"
-
-      - name: Build Release
-        id: macos-build
-        run: cmake --build "build/macos-${{ matrix.arch }}" --parallel
-
-      - name: Expose macOS compiler diagnostics
-        if: failure() && steps.macos-build.outcome == 'failure'
-        shell: bash
-        run: |
-          set +e
-          cmake --build "build/macos-${{ matrix.arch }}" --parallel --verbose > "$RUNNER_TEMP/macos-build-diagnostics.log" 2>&1
-          build_exit=$?
-          diagnostics=$(tail -n 80 "$RUNNER_TEMP/macos-build-diagnostics.log")
-          diagnostics=${diagnostics//%/%25}
-          diagnostics=${diagnostics//$'\r'/%0D}
-          diagnostics=${diagnostics//$'\n'/%0A}
-          if [ -n "$diagnostics" ]; then
-            echo "::error title=macOS compiler diagnostics::$diagnostics"
-          fi
-          if [ "$build_exit" -eq 0 ]; then
-            echo '::warning title=macOS compiler diagnostic::Build passed on diagnostic retry; failure may be transient.'
-          fi
-          exit 0
-
-      - name: Run tests
-        id: macos-tests
-        run: ctest --test-dir "build/macos-${{ matrix.arch }}" --output-on-failure
-
-      - name: Expose macOS test diagnostics
-        if: failure() && steps.macos-tests.outcome == 'failure'
-        shell: bash
-        run: |
-          set +e
-          ctest --test-dir "build/macos-${{ matrix.arch }}" --output-on-failure --verbose > "$RUNNER_TEMP/macos-test-diagnostics.log" 2>&1
-          test_exit=$?
-          diagnostics=$(tail -n 80 "$RUNNER_TEMP/macos-test-diagnostics.log")
-          diagnostics=${diagnostics//%/%25}
-          diagnostics=${diagnostics//$'\r'/%0D}
-          diagnostics=${diagnostics//$'\n'/%0A}
-          if [ -n "$diagnostics" ]; then
-            echo "::error title=macOS test diagnostics::$diagnostics"
-          fi
-          if [ "$test_exit" -eq 0 ]; then
-            echo '::warning title=macOS test diagnostic::CTest passed on diagnostic retry; failure may be transient.'
-          fi
-          exit 0
-
-      - name: Build single-file macOS .pkg
+      - name: Build macOS installer
         shell: bash
         run: |
           set -euo pipefail
-          app_bundle="build/macos-${{ matrix.arch }}/vpngate-installer.app"
-          macdeployqt="$QT_ROOT_DIR/bin/macdeployqt"
-          if [[ ! -d "$app_bundle" ]]; then
-            echo "::error title=macOS deployment::Missing macOS app bundle: $app_bundle"
-            exit 1
-          fi
-          if [[ ! -x "$macdeployqt" ]]; then
-            echo "::error title=macOS deployment::Missing macdeployqt: $macdeployqt"
-            exit 1
-          fi
-          binary_archs="$(lipo -archs "$app_bundle/Contents/MacOS/vpngate-installer")"
+          target="$(rustc -vV | sed -n 's/^host: //p')"
+          case "${{ matrix.arch }}:$target" in
+            arm64:aarch64-apple-darwin|x64:x86_64-apple-darwin) ;;
+            *) echo "Unexpected Rust target for ${{ matrix.arch }} runner: $target" >&2; exit 1 ;;
+          esac
+          cargo build --locked --release --package vpngate-installer \
+            --bin vpngate-installer --target "$target"
+          binary="target/$target/release/vpngate-installer"
+          test -x "$binary"
+          "$binary" --help
+          binary_archs="$(lipo -archs "$binary")"
           case "${{ matrix.arch }}:$binary_archs" in
-            arm64:*arm64*|x64:*x86_64*) echo "Bundle architecture verified: $binary_archs" ;;
-            *) echo "::error title=macOS deployment::Unexpected app architecture: $binary_archs"; exit 1 ;;
+            arm64:*arm64*|x64:*x86_64*) echo "Installer architecture verified: $binary_archs" ;;
+            *) echo "Unexpected installer architecture: $binary_archs" >&2; exit 1 ;;
           esac
 
-          deploy_log="$RUNNER_TEMP/macdeployqt.log"
-          if ! "$macdeployqt" "$app_bundle" -always-overwrite > "$deploy_log" 2>&1; then
-            cat "$deploy_log"
-            diagnostics=$(tail -n 80 "$deploy_log")
-            diagnostics=${diagnostics//%/%25}
-            diagnostics=${diagnostics//$'\r'/%0D}
-            diagnostics=${diagnostics//$'\n'/%0A}
-            echo "::error title=macOS Qt deployment::$diagnostics"
-            exit 1
-          fi
-          cat "$deploy_log"
-          "$app_bundle/Contents/MacOS/vpngate-installer" --help
-
           stage="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}.pkgroot"
-          helper_dir="$stage/Library/Application Support/VPN Gate Connect Installer"
-          mkdir -p "$helper_dir"
-          ditto "$app_bundle" "$helper_dir/vpngate-installer.app"
-          cp LICENSE "$helper_dir/LICENSE"
-          cat > "$helper_dir/README.txt" <<'EOF'
-          VPN Gate Connect macOS installer helper
+          app="$stage/Applications/VPN Gate Connect Installer.app"
+          contents="$app/Contents"
+          mkdir -p "$contents/MacOS" "$contents/Resources"
+          install -m 0755 "$binary" "$contents/MacOS/vpngate-installer"
+          install -m 0644 LICENSE "$contents/Resources/LICENSE"
+          install -m 0644 assets/vpngate-512.png "$contents/Resources/vpngate-512.png"
+          cat > "$contents/Info.plist" <<'PLIST'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+          <key>CFBundleExecutable</key><string>vpngate-installer</string>
+          <key>CFBundleIdentifier</key><string>net.vpngate.connect.installer</string>
+          <key>CFBundleName</key><string>VPN Gate Connect Installer</string>
+          <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleShortVersionString</key><string>0.5.3</string>
+          <key>CFBundleVersion</key><string>0.5.3</string>
+          <key>LSMinimumSystemVersion</key><string>12.0</string>
+          </dict></plist>
+          PLIST
+          cat > "$contents/Resources/README.txt" <<'EOF'
+          VPN Gate Connect Rust installer
 
-          The .pkg postinstall action downloads the Rust source, builds and installs the VPN Gate
-          client, and removes any temporary Rust toolchain. The helper is retained for maintenance.
-          To uninstall the client later, run this helper with: uninstall --yes
+          Launch this application to open the installer GUI. The installer downloads the VPN Gate
+          Connect source and builds the client locally. Its temporary Rust toolchain is removed
+          after the build. No compiled client binaries are included in this package.
 
-          This package is unsigned; use only a package obtained from the project Actions workflow.
+          For terminal maintenance, use:
+            sudo "/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer" uninstall --yes
           EOF
 
           scripts="$RUNNER_TEMP/vpngate-installer-macos-scripts"
           mkdir -p "$scripts"
-          cp installer-cpp/packaging/macos/postinstall "$scripts/postinstall"
+          cp installer-packaging/macos/postinstall "$scripts/postinstall"
           chmod 0755 "$scripts/postinstall"
           /bin/sh -n "$scripts/postinstall"
 
           package="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}.pkg"
-          package_version="0.1.${GITHUB_RUN_NUMBER}"
+          package_version="0.5.${GITHUB_RUN_NUMBER}"
           pkgbuild \
             --root "$stage" \
             --scripts "$scripts" \
@@ -464,8 +361,12 @@ jobs:
             "$package"
           test -s "$package"
           pkgutil --payload-files "$package" > "$RUNNER_TEMP/macos-pkg-payload.txt"
-          grep -F 'vpngate-installer.app/Contents/MacOS/vpngate-installer' \
+          grep -F 'Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer' \
             "$RUNNER_TEMP/macos-pkg-payload.txt"
+          if grep -E '(^|/)vpngate(-gui)?$' "$RUNNER_TEMP/macos-pkg-payload.txt"; then
+            echo '::error::macOS package unexpectedly contains a compiled VPN Gate client binary.'
+            exit 1
+          fi
 
       - name: Upload macOS .pkg without an outer artifact ZIP
         uses: actions/upload-artifact@v7

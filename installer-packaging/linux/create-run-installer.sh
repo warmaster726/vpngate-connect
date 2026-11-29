@@ -1,14 +1,17 @@
 #!/bin/sh
-# Build a single-file, self-extracting Linux installer from a Qt-deployed AppDir.
+# Build a single-file self-extracting Linux installer from a Rust installer AppDir.
 set -eu
 
 usage() {
   cat <<'EOF'
 Usage: create-run-installer.sh <AppDir> <output.run>
 
-The generated .run file contains the installer runtime and its Qt libraries.
-When launched, it invokes the embedded installer to download the Rust source,
-build/install the VPN Gate client, and remove any temporary Rust toolchain.
+The generated .run file contains the Rust installer application and its runtime
+libraries, but no compiled VPN Gate Connect client binaries. Launching it without
+arguments opens the installer GUI. CLI actions can be passed directly, for example:
+
+  ./vpngate-installer-linux-x64.run install --yes
+  ./vpngate-installer-linux-x64.run uninstall --yes
 EOF
 }
 
@@ -44,29 +47,6 @@ cat > "$temp_dir/stub" <<'STUB'
 #!/bin/sh
 # Self-extracting VPN Gate Connect installer. The compressed AppDir follows the marker.
 set -u
-
-usage() {
-  cat <<'EOF'
-VPN Gate Connect Linux installer
-
-Usage: sh ./vpngate-installer-linux-x64.run [install|uninstall|verify] [options]
-
-With no action, installs the client. The installer downloads the Rust source,
-builds and installs it, reuses any existing Rust toolchain, and removes a
-Rust toolchain it bootstrapped temporarily. The same file can uninstall it:
-
-  sh ./vpngate-installer-linux-x64.run uninstall
-  sh ./vpngate-installer-linux-x64.run --dry-run
-
-Pass --repo, --branch, --skip-deps, or other vpngate-installer CLI options after
-the action. System installation may request sudo.
-EOF
-}
-
-if [ "${1-}" = "--help" ] || [ "${1-}" = "-h" ]; then
-  usage
-  exit 0
-fi
 
 case "$0" in
   /*) script_path=$0 ;;
@@ -109,25 +89,25 @@ if [ ! -x "$temp_dir/AppRun" ]; then
   exit 1
 fi
 
-case "${1-}" in
-  install|uninstall|verify|--uninstall|-u|--remove|-uninstall)
-    action=$1
-    shift
-    ;;
-  *)
-    action=install
-    ;;
-esac
+if [ "$#" -eq 0 ]; then
+  set --
+else
+  case "$1" in
+    install|uninstall|verify|--uninstall|-u|--remove|-uninstall|--help|-h|--version)
+      ;;
+    *)
+      set -- install "$@"
+      ;;
+  esac
+fi
 
-# Force the full source-download workflow and temporary-toolchain policy after
-# user-supplied options, while still permitting branch/repository overrides.
-if "$temp_dir/AppRun" "$action" "$@" --system --yes --remove-toolchain; then
-  exit 0
+if "$temp_dir/AppRun" "$@"; then
+  status=0
 else
   status=$?
   echo "[error] VPN Gate Connect installer failed with exit code $status." >&2
-  exit "$status"
 fi
+exit "$status"
 STUB
 
 marker='__VPNGATE_RUN_PAYLOAD_V1__'

@@ -1,5 +1,5 @@
 #!/bin/sh
-# pkgbuild postinstall: build and install the Rust VPN Gate client from source.
+# pkgbuild postinstall: fetch and build the Rust VPN Gate client from source.
 set -eu
 
 TARGET_VOLUME=${3:-/}
@@ -8,7 +8,7 @@ if [ "$TARGET_VOLUME" != "/" ]; then
   exit 1
 fi
 
-HELPER="$TARGET_VOLUME/Library/Application Support/VPN Gate Connect Installer/vpngate-installer.app/Contents/MacOS/vpngate-installer"
+HELPER="$TARGET_VOLUME/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer"
 if [ ! -x "$HELPER" ]; then
   echo "VPN Gate Connect installer helper is missing: $HELPER" >&2
   exit 1

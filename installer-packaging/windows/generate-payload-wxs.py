@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate ICE-clean WiX components for a staged per-user Windows payload."""
+"""Generate WiX components for the Rust installer-only Windows MSI payload."""
 
 from __future__ import annotations
 
@@ -125,10 +125,18 @@ def main() -> int:
     if not payload_dir.is_dir():
         parser.error(f"payload directory does not exist: {payload_dir}")
     helper = payload_dir / "vpngate-installer.exe"
-    if not helper.is_file():
-        parser.error(f"required helper is missing: {helper}")
+    gui = payload_dir / "vpngate-installer-gui.exe"
+    for required in (helper, gui):
+        if not required.is_file() or required.is_symlink():
+            parser.error(f"required installer executable is missing or unsafe: {required}")
 
-    files = [path for path in payload_dir.rglob("*") if path.is_file()]
+    entries = list(payload_dir.rglob("*"))
+    for path in entries:
+        if path.is_symlink():
+            parser.error(f"payload contains a symbolic link: {path}")
+        if path.name.casefold() in {"vpngate.exe", "vpngate-gui.exe"}:
+            parser.error(f"refusing to package a compiled VPN Gate client binary: {path}")
+    files = [path for path in entries if path.is_file()]
     if not files:
         parser.error(f"payload directory is empty: {payload_dir}")
 
