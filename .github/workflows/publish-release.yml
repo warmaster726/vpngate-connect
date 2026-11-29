@@ -13,6 +13,9 @@ jobs:
   build-test-and-publish:
     name: Build, live-test, then publish
     uses: ./.github/workflows/build-installers.yml
+    with:
+      version: ${{ github.ref_name }}
+      dry_run: false
     permissions:
       contents: write
       actions: read

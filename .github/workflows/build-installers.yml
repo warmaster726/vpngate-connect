@@ -2,34 +2,27 @@ name: Validate and build platform installers
 
 on:
   workflow_call:
+    inputs:
+      version:
+        description: Bare release version; must match the checked-in app manifests.
+        required: true
+        type: string
+      dry_run:
+        description: Build and validate, but do not create or replace a tag or release.
+        required: false
+        default: false
+        type: boolean
   workflow_dispatch:
-  pull_request:
-    branches:
-      - main
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'crates/**'
-      - 'assets/**'
-      - 'LICENSE'
-      - 'installer-packaging/**'
-      - '.github/workflows/build-installers.yml'
-      - '.github/workflows/publish-release.yml'
-  push:
-    branches:
-      - feature/cpp-installer
-      - main
-    paths:
-      - 'Cargo.toml'
-      - 'Cargo.lock'
-      - 'rust-toolchain.toml'
-      - 'crates/**'
-      - 'assets/**'
-      - 'LICENSE'
-      - 'installer-packaging/**'
-      - '.github/workflows/build-installers.yml'
-      - '.github/workflows/publish-release.yml'
+    inputs:
+      version:
+        description: Bare release version; must match the checked-in app manifests.
+        required: true
+        type: string
+      dry_run:
+        description: Build and validate, but do not create or replace a tag or release. Defaults to publishing after all gates pass.
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -59,22 +52,33 @@ jobs:
         run: cargo check --locked --target x86_64-pc-windows-msvc -p vpngate-installer-msi-ca --all-targets
 
       - name: Validate installer authoring inputs
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
         run: |
           python3 -m py_compile installer-packaging/package_client.py installer-packaging/test_package_client.py installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
           python3 -m unittest discover -s installer-packaging -p 'test_package_client.py'
           python3 -m unittest discover -s installer-packaging/windows -p 'test_*.py'
           python3 - <<'PY'
           from pathlib import Path
+          import os
+          import re
           import tomllib
+          requested = os.environ['RELEASE_VERSION'].strip()
+          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', requested):
+              raise SystemExit(f'release version must be bare X.Y.Z (without a leading v): {requested!r}')
           version = Path('assets/desktop-version.txt').read_text().strip()
           cargo = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
           gui = tomllib.loads(Path('crates/vpngate-gui/Cargo.toml').read_text())['package']['version']
           if version != cargo or version != gui:
               raise SystemExit(f'desktop/app crate versions differ: desktop={version}, workspace={cargo}, gui={gui}')
-          import os
-          if os.environ.get('GITHUB_REF_TYPE') == 'tag' and os.environ.get('GITHUB_REF_NAME') != version:
-              raise SystemExit(f'release tag {os.environ.get("GITHUB_REF_NAME")} must equal desktop version {version}')
-          print(f'desktop version and release tag verified: {version}')
+          if requested != version:
+              raise SystemExit(
+                  f'workflow version {requested} must match checked-in desktop/Cargo version {version}; '
+                  'update the manifests in the selected commit first'
+              )
+          if os.environ.get('GITHUB_REF_TYPE') == 'tag' and os.environ.get('GITHUB_REF_NAME') != requested:
+              raise SystemExit(f'release tag {os.environ.get("GITHUB_REF_NAME")} must equal workflow version {requested}')
+          print(f'workflow version, desktop version, app manifests, and release ref verified: {requested}')
           PY
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
@@ -93,6 +97,26 @@ jobs:
           PY
           bash -n installer-packaging/linux/create-run-installer.sh
           sh -n installer-packaging/macos/postinstall
+
+      - name: Keep existing version tags immutable
+        if: ${{ !inputs.dry_run }}
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_VERSION}" "refs/tags/${RELEASE_VERSION}^{}")"
+          if [[ -z "$tag_refs" ]]; then
+            echo "No existing $RELEASE_VERSION tag; it will be created only after every live validation passes."
+            exit 0
+          fi
+          git fetch --force --no-tags origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
+          tag_commit="$(git rev-parse "${RELEASE_VERSION}^{commit}")"
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $RELEASE_VERSION already points to $tag_commit, not this run's $GITHUB_SHA. Existing tags will not be moved. Run from the tagged commit to replace its release assets, or bump the version for new code."
+            exit 1
+          fi
+          echo "Existing tag $RELEASE_VERSION matches this source commit; release assets may be replaced after validation."
 
   windows-x64:
     needs: validate
@@ -599,7 +623,7 @@ jobs:
           retention-days: 14
 
   publish-release:
-    if: startsWith(github.ref, 'refs/tags/')
+    if: ${{ !inputs.dry_run }}
     needs: [validate, windows-x64, linux-x64, macos]
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
@@ -607,6 +631,9 @@ jobs:
       contents: write
       actions: read
     steps:
+      - name: Check out source for tag verification
+        uses: actions/checkout@v7
+
       - name: Download the tested release packages
         uses: actions/download-artifact@v7
         with:
@@ -614,17 +641,15 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create the versioned GitHub Release
+      - name: Create release or overwrite its assets without moving the tag
         env:
           GH_TOKEN: ${{ github.token }}
+          RELEASE_VERSION: ${{ inputs.version }}
         shell: bash
         run: |
           set -euo pipefail
-          tag="$GITHUB_REF_NAME"
-          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            echo "::error::GitHub Release $tag already exists; refusing to replace published assets."
-            exit 1
-          fi
+          tag="$RELEASE_VERSION"
+          tag_refs="$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")"
           shopt -s nullglob
           assets=(release-assets/*)
           if [[ "${#assets[@]}" -ne 8 ]]; then
@@ -648,7 +673,22 @@ jobs:
               exit 1
             fi
           done
-          gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
-            --title "VPN Gate Connect $tag" \
-            --generate-notes \
-            --verify-tag
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            if [[ -z "$tag_refs" ]]; then
+              echo "Release $tag exists but its Git tag is missing; restoring the tag at the validated source commit."
+              gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
+                -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
+            fi
+            gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
+            echo "Replaced the release assets for $tag without moving its Git tag."
+          elif [[ -n "$tag_refs" ]]; then
+            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "VPN Gate Connect $tag" \
+              --generate-notes \
+              --verify-tag
+          else
+            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
+              --title "VPN Gate Connect $tag" \
+              --generate-notes \
+              --target "$GITHUB_SHA"
+          fi
