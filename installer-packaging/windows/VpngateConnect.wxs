@@ -22,6 +22,7 @@
 
     <Feature Id="MainFeature" Title="VPN Gate Connect Installer" Level="1">
       <ComponentRef Id="InstallerShortcutComponent" />
+      <ComponentGroupRef Id="InstallerPayloadComponents" />
     </Feature>
 
     <UI>
@@ -75,11 +76,11 @@
 
     <!-- Deferred custom actions receive their EXE path and arguments as CustomActionData. -->
     <SetProperty Id="InstallClient"
-                 Value="[INSTALLDIR]vpngate-installer.exe|install|--user-only|--yes|--skip-openvpn|--remove-toolchain"
+                 Value="[INSTALLDIR]vpngate-installer.exe|$(var.InstallClientArguments)"
                  Before="InstallClient"
                  Sequence="execute" />
     <SetProperty Id="UninstallClient"
-                 Value="[INSTALLDIR]vpngate-installer.exe|uninstall|--user-only|--yes|--skip-openvpn"
+                 Value="[INSTALLDIR]vpngate-installer.exe|$(var.UninstallClientArguments)"
                  Before="UninstallClient"
                  Sequence="execute" />
 

@@ -59,7 +59,8 @@ jobs:
 
       - name: Validate installer authoring inputs
         run: |
-          python3 -m py_compile installer-packaging/windows/generate-payload-wxs.py
+          python3 -m py_compile installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
+          python3 -m unittest discover -s installer-packaging/windows -p 'test_*.py'
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse('installer-packaging/windows/VpngateConnect.wxs').getroot()
@@ -195,11 +196,32 @@ jobs:
             '-arch', 'x64',
             '-d', "ProductVersion=$productVersion",
             '-d', "MsiCaPath=$msiCa",
+            '-d', 'InstallClientArguments=install|--user-only|--yes|--skip-openvpn|--remove-toolchain',
+            '-d', 'UninstallClientArguments=uninstall|--user-only|--yes|--skip-openvpn',
             '-o', $msi
           )
           & $wix @wixArgs
           if ($LASTEXITCODE -ne 0) { throw "WiX MSI build failed with exit code $LASTEXITCODE" }
           if (-not (Test-Path -LiteralPath $msi)) { throw "MSI output was not created: $msi" }
+
+      - name: Validate MSI payload and smoke-test install/uninstall
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $target = 'x86_64-pc-windows-msvc'
+          $msi = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64.msi'
+          $msiCa = Join-Path $PWD "target/$target/release/vpngate_installer_msi_ca.dll"
+          $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'
+          $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
+          $productVersion = "0.5.$env:GITHUB_RUN_NUMBER"
+          & 'installer-packaging/windows/validate-msi.ps1' `
+            -InstallerMsi $msi `
+            -WixPath $wix `
+            -MsiCaPath $msiCa `
+            -PayloadWxsPath $payloadWxs `
+            -ProductVersion $productVersion `
+            -SourceRoot (Get-Location).Path `
+            -TempDirectory $env:RUNNER_TEMP
 
       - name: Upload Windows MSI without an outer artifact ZIP
         uses: actions/upload-artifact@v7

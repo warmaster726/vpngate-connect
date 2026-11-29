@@ -50,19 +50,25 @@ def add_registry_keypath(component: ET.Element, name: str) -> None:
     )
 
 
-def add_directory_payload(parent: ET.Element, payload_dir: Path, relative_dir: Path) -> None:
+def add_directory_payload(
+    parent: ET.Element,
+    payload_dir: Path,
+    relative_dir: Path,
+    component_ids: list[str],
+) -> None:
     """Add a folder cleanup component, each file component, and child directories."""
     relative_text = normalized_relative(relative_dir) if relative_dir.parts else "."
+    cleanup_id = stable_id("CLEAN", relative_text)
 
     cleanup = ET.SubElement(
         parent,
         wix_tag("Component"),
         {
-            "Id": stable_id("CLEAN", relative_text),
+            "Id": cleanup_id,
             "Guid": component_guid("directory", relative_text),
-            "Feature": "MainFeature",
         },
     )
+    component_ids.append(cleanup_id)
     add_registry_keypath(cleanup, stable_id("dir_", relative_text))
     ET.SubElement(
         cleanup,
@@ -78,15 +84,16 @@ def add_directory_payload(parent: ET.Element, payload_dir: Path, relative_dir: P
     for file_path in files:
         relative_file = file_path.relative_to(payload_dir)
         relative_file_text = normalized_relative(relative_file)
+        component_id = stable_id("COMP", relative_file_text)
         component = ET.SubElement(
             parent,
             wix_tag("Component"),
             {
-                "Id": stable_id("COMP", relative_file_text),
+                "Id": component_id,
                 "Guid": component_guid("file", relative_file_text),
-                "Feature": "MainFeature",
             },
         )
+        component_ids.append(component_id)
         add_registry_keypath(component, stable_id("file_", relative_file_text))
         file_id = (
             "InstallerExecutable"
@@ -112,7 +119,7 @@ def add_directory_payload(parent: ET.Element, payload_dir: Path, relative_dir: P
             wix_tag("Directory"),
             {"Id": child_id, "Name": child.name},
         )
-        add_directory_payload(child_element, payload_dir, child_relative)
+        add_directory_payload(child_element, payload_dir, child_relative, component_ids)
 
 
 def main() -> int:
@@ -145,7 +152,19 @@ def main() -> int:
     directory_ref = ET.SubElement(
         fragment, wix_tag("DirectoryRef"), {"Id": "INSTALLDIR"}
     )
-    add_directory_payload(directory_ref, payload_dir, Path())
+    component_ids: list[str] = []
+    add_directory_payload(directory_ref, payload_dir, Path(), component_ids)
+
+    # Explicitly root the payload fragment through a ComponentGroupRef in the package's
+    # MainFeature. Component@Feature alone does not pull an otherwise-unreferenced WiX fragment
+    # into the linked MSI, which can leave File/Component tables empty at install time.
+    component_group = ET.SubElement(
+        fragment, wix_tag("ComponentGroup"), {"Id": "InstallerPayloadComponents"}
+    )
+    for component_id in component_ids:
+        ET.SubElement(
+            component_group, wix_tag("ComponentRef"), {"Id": component_id}
+        )
 
     args.output.parent.mkdir(parents=True, exist_ok=True)
     tree = ET.ElementTree(wix)
