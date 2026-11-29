@@ -149,6 +149,14 @@ fn extract_source_archive(archive_path: &Path, destination: &Path) -> Result<()>
         .context("downloaded source is not a valid tar.gz archive")?
     {
         let mut entry = entry_result.context("could not read an archive entry")?;
+        let kind = entry.header().entry_type();
+        if kind.is_pax_global_extensions() {
+            // GitHub codeload archives include a PAX global metadata record named
+            // `pax_global_header`. It is not a filesystem entry; consume and ignore it.
+            std::io::copy(&mut entry, &mut std::io::sink())
+                .context("could not read PAX global metadata")?;
+            continue;
+        }
         let path = entry
             .path()
             .context("archive contains an invalid path")?
@@ -158,7 +166,6 @@ fn extract_source_archive(archive_path: &Path, destination: &Path) -> Result<()>
             "archive contains an unsafe path: {}",
             path.display()
         );
-        let kind = entry.header().entry_type();
         ensure!(
             kind.is_file() || kind.is_dir(),
             "archive contains a link or special file, which is not allowed: {}",
@@ -252,8 +259,12 @@ fn is_checkout_root(root: &Path) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{safe_archive_path, validate_repo_ref};
+    use super::{extract_source_archive, safe_archive_path, validate_repo_ref};
+    use flate2::{Compression, write::GzEncoder};
+    use std::fs;
     use std::path::Path;
+    use tar::{Builder, EntryType, Header};
+    use tempfile::tempdir;
 
     #[test]
     fn archive_paths_reject_traversal_and_absolute_names() {
@@ -262,6 +273,43 @@ mod tests {
         assert!(!safe_archive_path(Path::new("/absolute/path")));
         assert!(!safe_archive_path(Path::new("C:/outside")));
         assert!(!safe_archive_path(Path::new("repo\\outside")));
+    }
+
+    #[test]
+    fn extraction_skips_pax_global_metadata_headers() {
+        let temp = tempdir().unwrap();
+        let archive_path = temp.path().join("source.tar.gz");
+        let metadata = b"18 comment=GitHub\n";
+        let contents = b"safe source file";
+
+        let writer = GzEncoder::new(Vec::new(), Compression::default());
+        let mut archive = Builder::new(writer);
+        let mut global_header = Header::new_ustar();
+        global_header.set_path("pax_global_header").unwrap();
+        global_header.set_size(metadata.len() as u64);
+        global_header.set_entry_type(EntryType::XGlobalHeader);
+        global_header.set_cksum();
+        archive.append(&global_header, &metadata[..]).unwrap();
+
+        let mut source_header = Header::new_ustar();
+        source_header.set_path("repo/README.md").unwrap();
+        source_header.set_size(contents.len() as u64);
+        source_header.set_entry_type(EntryType::Regular);
+        source_header.set_cksum();
+        archive.append(&source_header, &contents[..]).unwrap();
+        archive.finish().unwrap();
+        let writer = archive.into_inner().unwrap();
+        fs::write(&archive_path, writer.finish().unwrap()).unwrap();
+
+        let destination = temp.path().join("extracted");
+        fs::create_dir_all(&destination).unwrap();
+        extract_source_archive(&archive_path, &destination).unwrap();
+
+        assert_eq!(
+            fs::read(destination.join("repo/README.md")).unwrap(),
+            contents
+        );
+        assert!(!destination.join("pax_global_header").exists());
     }
 
     #[test]
