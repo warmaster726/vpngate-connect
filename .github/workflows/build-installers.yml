@@ -587,20 +587,23 @@ jobs:
           smoke_prefix="$RUNNER_TEMP/vpngate-client-smoke-${{ matrix.arch }}"
           smoke_scripts="$RUNNER_TEMP/vpngate-installer-macos-smoke-scripts"
           smoke_postinstall="$smoke_scripts/postinstall"
+          postinstall_log="$RUNNER_TEMP/vpngate-installer-macos-postinstall-${{ matrix.arch }}.log"
           mkdir -p "$smoke_scripts"
           # PackageKit may not preserve environment overrides supplied to /usr/sbin/installer.
-          # Bake the CI-only archive and prefix into a separate smoke-package script; the
-          # production package above keeps the unmodified postinstall script.
-          python3 - "$client_archive" "$smoke_prefix" "$smoke_postinstall" <<'PY'
+          # Bake the CI-only archive, prefix, and trace log into a separate smoke-package script;
+          # the production package above keeps the unmodified postinstall script.
+          python3 - "$client_archive" "$smoke_prefix" "$smoke_postinstall" "$postinstall_log" <<'PY'
           import shlex
           import sys
           from pathlib import Path
-          archive, prefix, output = sys.argv[1:]
+          archive, prefix, output, log_path = sys.argv[1:]
           source = Path('installer-packaging/macos/postinstall').read_text()
           lines = source.splitlines(keepends=True)
           if not lines or not lines[0].startswith('#!'):
               raise SystemExit('postinstall script is missing its shebang')
           ci_overrides = chr(10).join((
+              f'exec >> {shlex.quote(log_path)} 2>&1',
+              'set -x',
               f'export VPNGATE_CLIENT_PACKAGE={shlex.quote(archive)}',
               f'export VPNGATE_CLIENT_PREFIX={shlex.quote(prefix)}',
               'export VPNGATE_SKIP_OPENVPN=1',
@@ -620,7 +623,16 @@ jobs:
             --ownership recommended \
             "$smoke_package"
           test -s "$smoke_package"
-          sudo /usr/sbin/installer -verboseR -dumplog -pkg "$smoke_package" -target /
+          rm -f "$postinstall_log"
+          if ! sudo /usr/sbin/installer -verboseR -dumplog -pkg "$smoke_package" -target /; then
+            if [ -f "$postinstall_log" ]; then
+              echo 'macOS postinstall trace:'
+              cat "$postinstall_log"
+            else
+              echo "macOS postinstall did not create its trace log: $postinstall_log"
+            fi
+            exit 1
+          fi
           helper="/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer"
           test -x "$helper"
           test -x "$smoke_prefix/bin/vpngate"
@@ -634,7 +646,20 @@ jobs:
           test ! -e "$smoke_prefix/bin/vpngate-gui"
           test ! -e "$smoke_prefix/share/vpngate/installer-manifest.json"
           sudo rm -rf -- "/Applications/VPN Gate Connect Installer.app"
-          cat "$RUNNER_TEMP/macos-install-verify.log" "$RUNNER_TEMP/macos-install-uninstall.log"
+          cat "$postinstall_log" "$RUNNER_TEMP/macos-install-verify.log" "$RUNNER_TEMP/macos-install-uninstall.log"
+
+      - name: Upload macOS smoke-test diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-installer-macos-${{ matrix.arch }}-smoke-diagnostics
+          path: |
+            ${{ runner.temp }}/vpngate-installer-macos-postinstall-${{ matrix.arch }}.log
+            ${{ runner.temp }}/macos-install-verify.log
+            ${{ runner.temp }}/macos-install-uninstall.log
+            ${{ runner.temp }}/vpngate-installer-macos-${{ matrix.arch }}-smoke.pkg
+          if-no-files-found: ignore
+          retention-days: 14
 
       - name: Upload macOS .pkg without an outer artifact ZIP
         uses: actions/upload-artifact@v7
