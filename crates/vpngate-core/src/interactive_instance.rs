@@ -49,6 +49,15 @@ impl std::fmt::Debug for InteractiveInstanceGuard {
     }
 }
 
+impl Drop for InteractiveInstanceGuard {
+    fn drop(&mut self) {
+        // Release explicitly before closing the descriptor. A concurrent fork/exec
+        // can briefly inherit the open-file description and otherwise prolong the
+        // advisory lock beyond the lifetime of this guard.
+        let _ = self._lock_file.unlock();
+    }
+}
+
 /// Acquire the single interactive-frontend slot for this user's VPN Gate cache.
 ///
 /// The operating-system lock is automatically released on normal drop, process
@@ -66,7 +75,9 @@ pub fn acquire_interactive_instance(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(PRIVATE_FILE_MODE);
+        options
+            .mode(PRIVATE_FILE_MODE)
+            .custom_flags(libc::O_CLOEXEC);
     }
 
     let file = options.open(&path)?;
