@@ -472,14 +472,14 @@ mod tests {
 
     #[test]
     fn versioned_release_assets_use_the_desktop_version_tag() {
-        assert_eq!(client_version(), "0.5.4");
+        assert_eq!(client_version(), "0.5.5");
         assert_eq!(
-            release_asset_url("0.5.4", "windows-x64").unwrap(),
-            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.4/vpngate-client-windows-x64.tar.gz"
+            release_asset_url("0.5.5", "windows-x64").unwrap(),
+            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.5/vpngate-client-windows-x64.tar.gz"
         );
         assert_eq!(
-            release_asset_url("0.5.4", "windows-arm64").unwrap(),
-            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.4/vpngate-client-windows-arm64.tar.gz"
+            release_asset_url("0.5.5", "windows-arm64").unwrap(),
+            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.5/vpngate-client-windows-arm64.tar.gz"
         );
         assert_eq!(
             release_asset_name("macos-arm64"),
@@ -489,10 +489,10 @@ mod tests {
 
     #[test]
     fn release_tags_cannot_escape_the_release_url() {
-        assert!(validate_version("0.5.4a").is_ok());
+        assert!(validate_version("0.5.5a").is_ok());
         assert!(validate_version("../main").is_err());
-        assert!(validate_version("v0.5.4").is_err());
-        assert!(release_asset_url("0.5.4", "../../main").is_err());
+        assert!(validate_version("v0.5.5").is_err());
+        assert!(release_asset_url("0.5.5", "../../main").is_err());
     }
 
     #[test]
@@ -504,7 +504,7 @@ mod tests {
         assert!(target_for("linux", "arm64").is_err());
         assert!(target_for("macos", "x64").is_err());
         assert!(target_for("freebsd", "x64").is_err());
-        assert!(release_asset_url("0.5.4", "macos-x64").is_err());
+        assert!(release_asset_url("0.5.5", "macos-x64").is_err());
         assert!(matches!(
             target_name().unwrap(),
             "windows-x64" | "windows-arm64" | "linux-x64" | "macos-arm64"

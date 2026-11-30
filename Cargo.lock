@@ -4047,7 +4047,7 @@ checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
 name = "vpngate-cli"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "libc",
  "serde_json",
@@ -4057,7 +4057,7 @@ dependencies = [
 
 [[package]]
 name = "vpngate-core"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "aes",
  "base64 0.22.1",
@@ -4083,7 +4083,7 @@ dependencies = [
 
 [[package]]
 name = "vpngate-installer"
-version = "0.5.4"
+version = "0.5.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -4100,7 +4100,7 @@ dependencies = [
 
 [[package]]
 name = "vpngate-installer-msi-ca"
-version = "0.5.4"
+version = "0.5.5"
 
 [[package]]
 name = "walkdir"

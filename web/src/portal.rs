@@ -41,7 +41,7 @@ mod tests {
         assert!(html.contains("No client archive download or separate installer app"));
         assert!(!html.contains("14 days"));
         assert!(js.contains("releases/latest"));
-        assert!(js.contains("vpngate-installer-linux-x64.run"));
+        assert!(js.contains("vpngate-installer-linux-x64.AppImage"));
         assert!(js.contains("vpngate-installer-windows-x64.msi"));
         assert!(js.contains("vpngate-installer-windows-arm64.msi"));
         assert!(js.contains("vpngate-installer-macos-arm64.pkg"));

@@ -98,7 +98,7 @@ jobs:
               raise SystemExit('WiX must not install a separate helper or run download custom actions.')
           print('WiX source XML, direct Desktop payload, and GUI shortcut validated')
           PY
-          bash -n installer-packaging/linux/create-run-installer.sh
+          bash -n installer-packaging/linux/create-appimage-installer.sh
 
   windows:
     needs: validate
@@ -354,7 +354,7 @@ jobs:
             --version "$version" \
             --output "$RUNNER_TEMP/vpngate-client-linux-x64.tar.gz"
 
-      - name: Build Linux Desktop AppDir and click-to-run installer
+      - name: Build Linux Desktop AppDir and AppImage installer
         shell: bash
         run: |
           set -euo pipefail
@@ -418,18 +418,19 @@ jobs:
             exit 1
           fi
 
-          installer="$RUNNER_TEMP/vpngate-installer-linux-x64.run"
-          sh installer-packaging/linux/create-run-installer.sh "$appdir" "$installer"
+          installer="$RUNNER_TEMP/vpngate-installer-linux-x64.AppImage"
+          sh installer-packaging/linux/create-appimage-installer.sh \
+            "$appdir" "$installer" "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
           test -x "$installer"
           file "$installer" | grep -Fq 'ELF 64-bit'
-          "$installer" --help
+          APPIMAGE_EXTRACT_AND_RUN=1 "$installer" --help
 
           smoke_home="$RUNNER_TEMP/vpngate-linux-smoke-home"
           smoke_prefix="$smoke_home/.local/opt/vpngate-connect"
           mkdir -p "$smoke_home"
           HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" \
             "$installer" --install-dir "$smoke_prefix" \
-            > "$RUNNER_TEMP/linux-run-install.log" 2>&1
+            > "$RUNNER_TEMP/linux-appimage-install.log" 2>&1
           test -x "$smoke_prefix/AppRun"
           test -x "$smoke_prefix/usr/bin/vpngate"
           test -x "$smoke_prefix/usr/bin/vpngate-gui"
@@ -440,13 +441,13 @@ jobs:
           grep -Fq "Icon=$smoke_prefix/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png" "$desktop_file"
           HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" \
             "$installer" --install-dir "$smoke_prefix" \
-            > "$RUNNER_TEMP/linux-run-upgrade.log" 2>&1
+            > "$RUNNER_TEMP/linux-appimage-upgrade.log" 2>&1
           HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" \
             "$installer" --uninstall --install-dir "$smoke_prefix" \
-            > "$RUNNER_TEMP/linux-run-uninstall.log" 2>&1
+            > "$RUNNER_TEMP/linux-appimage-uninstall.log" 2>&1
           test ! -e "$smoke_prefix"
           test ! -e "$desktop_file"
-          cat "$RUNNER_TEMP/linux-run-install.log" "$RUNNER_TEMP/linux-run-upgrade.log" "$RUNNER_TEMP/linux-run-uninstall.log"
+          cat "$RUNNER_TEMP/linux-appimage-install.log" "$RUNNER_TEMP/linux-appimage-upgrade.log" "$RUNNER_TEMP/linux-appimage-uninstall.log"
 
           # Exercise the file-manager path without requiring a real desktop or display server.
           gui_home="$RUNNER_TEMP/vpngate-linux-gui-smoke-home"
@@ -513,11 +514,11 @@ jobs:
           test ! -e "$gui_desktop_file"
           grep -Fq 'Uninstall VPN Gate Connect' "$RUNNER_TEMP/linux-gui-dialogs.log"
 
-      - name: Upload Linux .run without an outer artifact ZIP
+      - name: Upload Linux AppImage without an outer artifact ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: vpngate-installer-linux-x64-run
-          path: ${{ runner.temp }}/vpngate-installer-linux-x64.run
+          name: vpngate-installer-linux-x64-appimage
+          path: ${{ runner.temp }}/vpngate-installer-linux-x64.AppImage
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -527,7 +528,7 @@ jobs:
         with:
           name: vpngate-release-linux-x64
           path: |
-            ${{ runner.temp }}/vpngate-installer-linux-x64.run
+            ${{ runner.temp }}/vpngate-installer-linux-x64.AppImage
             ${{ runner.temp }}/vpngate-client-linux-x64.tar.gz
           if-no-files-found: error
           retention-days: 14
@@ -777,7 +778,7 @@ jobs:
             vpngate-client-windows-x64.tar.gz
             vpngate-installer-windows-arm64.msi
             vpngate-client-windows-arm64.tar.gz
-            vpngate-installer-linux-x64.run
+            vpngate-installer-linux-x64.AppImage
             vpngate-client-linux-x64.tar.gz
             vpngate-installer-macos-arm64.pkg
             vpngate-client-macos-arm64.tar.gz

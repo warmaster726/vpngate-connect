@@ -36,11 +36,11 @@ Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a *
 
 ### Download a platform installer
 
-Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.4`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
+Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.5`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
 
 Available installers:
 
-- **Linux x64:** `vpngate-installer-linux-x64.run` is a native x86-64 ELF self-extractor, not a shell script, so it avoids the shell-script-to-text-editor association. Double-click it; if the download is not marked executable, open **Properties → Permissions** in your file manager, enable **Allow executing file as program** (wording varies), then run it. The graphical installer installs or upgrades the GUI and CLI for your user, creates the app-menu shortcut, and offers to launch the GUI. Open the `.run` again to upgrade/repair or uninstall. Do not use `sudo`. Graphical dialogs require Zenity, YAD, or KDE KDialog (with `qdbus` for progress); the GUI manages the default per-user location. For a custom location, use the terminal fallback `chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run --install-dir PATH` and pass the same `--install-dir PATH` for later upgrades or `--uninstall`.
+- **Linux x64:** `vpngate-installer-linux-x64.AppImage` is a genuine AppImage, not a shell script, and uses the standard AppImage runtime to launch the installer dialogs. Double-click it; if the download is not marked executable, open **Properties → Permissions** in your file manager and enable **Allow executing file as program** (wording varies). The graphical installer installs or upgrades the GUI and CLI for your user, creates the app-menu shortcut, and offers to launch the GUI. Open the AppImage again to upgrade/repair or uninstall. Do not use `sudo`. Graphical dialogs require Zenity, YAD, or KDE KDialog (with `qdbus` for progress). Some distributions also require AppImage FUSE support (often packaged as `libfuse2`). For a custom location, use the terminal fallback `chmod +x vpngate-installer-linux-x64.AppImage && ./vpngate-installer-linux-x64.AppImage --install-dir PATH` and pass the same `--install-dir PATH` for later upgrades or `--uninstall`.
 - **Windows x64:** `vpngate-installer-windows-x64.msi`; **Windows ARM64:** `vpngate-installer-windows-arm64.msi` — download and run the MSI matching the PC architecture. The per-user Start Menu shortcut **VPN Gate Connect** launches the installed desktop GUI. Uninstall or upgrade it through **Settings → Apps → Installed apps**.
 - **macOS Apple Silicon (ARM64):** `vpngate-installer-macos-arm64.pkg` — download and open the package. It installs **VPN Gate Connect.app** directly into `/Applications`; open the app from Finder or Launchpad. Remove the app from `/Applications` to uninstall. No macOS Intel (x64) installer is published.
 
@@ -76,7 +76,7 @@ cargo build --release --locked -p vpngate-cli --target x86_64-unknown-linux-gnu
 
 ## Native GUI and CLI Command Service
 
-Desktop 0.5.4 installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
+Desktop 0.5.5 installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
 
 - **VPN Gate Connect GUI** — run `vpngate-gui` for the eframe/egui interface on Linux, Windows 11, or macOS. It supports light/dark themes, connect, relay browsing, tools, status, diagnostics, watchdog, disconnect, and desktop update actions.
 - **CLI action service** — run `vpngate --help` for the retained command/subcommand and operational flag reference. With no command, `vpngate` prints help; it does not open a terminal dashboard, GTK/VTE host, or Windows Terminal window.
@@ -134,7 +134,7 @@ vpngate-connect/
 │   ├── vpngate-cli/       # `vpngate` CLI command service for GUI and scripted use
 │   └── vpngate-gui/       # Native eframe/egui GUI (`vpngate-gui`, separate Cargo workspace)
 ├── crates/vpngate-installer/ # Source-only Rust maintenance utility for archive-based installs; not shipped in Desktop packages
-├── installer-packaging/    # Direct Windows MSI, Linux .run, and macOS .pkg packaging recipes
+├── installer-packaging/    # Direct Windows MSI, Linux AppImage, and macOS .pkg packaging recipes
 ├── .github/workflows/
 │   ├── build-installers.yml # Builds direct Desktop installers and optional archives, then live-tests them
 │   └── publish-release.yml  # Runs the validated matrix on a version tag, then publishes assets

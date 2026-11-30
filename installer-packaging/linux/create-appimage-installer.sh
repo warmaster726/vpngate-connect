@@ -1,27 +1,38 @@
 #!/bin/sh
-# Build a single-file self-extracting Linux installer from a VPN Gate Connect AppDir.
+# Build a genuine AppImage installer from a VPN Gate Connect AppDir.
 set -eu
 
 usage() {
   cat <<'EOF'
-Usage: create-run-installer.sh <AppDir> <output.run>
+Usage: create-appimage-installer.sh <AppDir> <output.AppImage> <linuxdeploy.AppImage>
 
-The generated .run is a native x86-64 ELF self-extractor, not a shell script. It
-embeds the prebuilt VPN Gate Connect GUI and CLI. Double-clicking from a
-compatible graphical desktop opens dialogs to install, upgrade, or uninstall
-the per-user app. The normal application shortcut opens the GUI. No client
-archive is downloaded and no separate installer application is left installed.
+The generated .AppImage uses the standard AppImage runtime and embeds the
+prebuilt VPN Gate Connect GUI and CLI. Double-clicking it opens the existing
+graphical install, upgrade, and uninstall dialogs for the per-user app. The
+normal installed application shortcut launches the GUI. No client archive is
+downloaded and no separate installer application is left installed.
 EOF
 }
 
-if [ "$#" -ne 2 ]; then
+if [ "$#" -ne 3 ]; then
   usage >&2
   exit 2
 fi
 
 appdir=$1
 output=$2
-builder_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
+linuxdeploy=$3
+case "$output" in
+  *.AppImage) ;;
+  *)
+    echo "[error] Linux installer output must use the .AppImage extension: $output" >&2
+    exit 1
+    ;;
+esac
+if [ ! -x "$linuxdeploy" ]; then
+  echo "[error] linuxdeploy AppImage is missing or not executable: $linuxdeploy" >&2
+  exit 1
+fi
 if [ ! -d "$appdir" ] || [ ! -x "$appdir/AppRun" ]; then
   echo "[error] AppDir must contain an executable AppRun: $appdir" >&2
   exit 1
@@ -48,7 +59,7 @@ output_dir=$(dirname -- "$output")
 mkdir -p "$output_dir"
 output_dir=$(CDPATH= cd -- "$output_dir" && pwd -P)
 output="$output_dir/$(basename -- "$output")"
-temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/vpngate-run-build.XXXXXX")
+temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/vpngate-appimage-build.XXXXXX")
 cleanup() {
   rm -rf -- "$temp_dir"
 }
@@ -65,24 +76,12 @@ case "$machine" in
     exit 1
     ;;
 esac
-compiler=${CC:-cc}
-if ! command -v "$compiler" >/dev/null 2>&1; then
-  echo "[error] A C compiler is required to build the native Linux launcher: $compiler" >&2
-  exit 1
-fi
-launcher="$temp_dir/launcher"
-"$compiler" \
-  -std=c11 -O2 -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 \
-  -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
-  -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack \
-  -o "$launcher" "$builder_dir/run-launcher.c"
-
 payload="$temp_dir/payload.tar.gz"
 tar -czf "$payload" -C "$appdir" .
 
 cat > "$temp_dir/stub" <<'STUB'
 #!/bin/sh
-# VPN Gate Connect Desktop installer script, extracted by the native ELF launcher.
+# VPN Gate Connect Desktop installer script, launched by the AppImage AppRun.
 set -eu
 
 usage() {
@@ -90,9 +89,9 @@ usage() {
 VPN Gate Connect Desktop installer
 
 Usage:
-  vpngate-installer-linux-x64.run [--install-dir PATH] [--yes]
-  vpngate-installer-linux-x64.run --uninstall [--install-dir PATH]
-  vpngate-installer-linux-x64.run --help
+  vpngate-installer-linux-x64.AppImage [--install-dir PATH] [--yes]
+  vpngate-installer-linux-x64.AppImage --uninstall [--install-dir PATH]
+  vpngate-installer-linux-x64.AppImage --help
 
 Double-clicking this installer in a graphical desktop opens an install/upgrade/
 uninstall dialog. In a terminal, a normal run installs the prebuilt GUI and CLI
@@ -195,8 +194,16 @@ fail() {
   exit 1
 }
 
-installer_self=${VPNGATE_RUN_SELF:-}
-[ -n "$installer_self" ] || fail 'Native launcher path is unavailable.'
+installer_appdir=${VPNGATE_APPDIR:-}
+case "$installer_appdir" in
+  /*) ;;
+  *) fail 'AppImage runtime did not provide its application directory.' ;;
+esac
+[ -d "$installer_appdir" ] || fail 'The mounted AppImage application directory is missing.'
+installer_script=$installer_appdir/usr/bin/vpngate-installer
+payload_archive=$installer_appdir/usr/share/vpngate-connect-installer/payload.tar.gz
+[ -f "$installer_script" ] || fail 'The AppImage installer script is missing.'
+[ -f "$payload_archive" ] || fail 'The embedded Desktop payload is missing.'
 
 mode=install
 install_dir_override=
@@ -241,7 +248,7 @@ case "$home" in
   *"$newline"*) fail "HOME must not contain a newline." ;;
 esac
 if [ "$(id -u)" -eq 0 ]; then
-  fail "Run the .run file as the desktop user without sudo; it installs into that user's home directory."
+  fail "Run the .AppImage file as the desktop user without sudo; it installs into that user's home directory."
 fi
 
 if [ -n "$install_dir_override" ]; then
@@ -405,7 +412,7 @@ gui_run_operation() {
   gui_log_file=$gui_temp/operation.log
   gui_status_file=$gui_temp/status
   (
-    if "$installer_self" "$worker_action" >"$gui_log_file" 2>&1; then
+    if "$installer_script" "$worker_action" >"$gui_log_file" 2>&1; then
       operation_status=0
     else
       operation_status=$?
@@ -531,10 +538,6 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-payload_archive=$temp_dir/payload.tar.gz
-if ! "$installer_self" --vpngate-internal-extract-payload "$payload_archive"; then
-  fail "Could not extract the embedded Desktop archive."
-fi
 if ! tar -xz -f "$payload_archive" -C "$temp_dir"; then
   fail "Could not unpack the embedded Desktop payload."
 fi
@@ -611,26 +614,70 @@ echo "[ok] The VPN Gate Connect application shortcut launches the GUI."
 exit 0
 STUB
 
-shell_bytes=$(wc -c < "$temp_dir/stub" | tr -d '[:space:]')
-archive_bytes=$(wc -c < "$payload" | tr -d '[:space:]')
-{
-  cat "$launcher"
-  cat "$temp_dir/stub"
-  printf '\n__VPNGATE_EMBEDDED_DATA_V1__\n'
-  cat "$payload"
-  printf 'VPGTRUN2%020d%020d\n' "$shell_bytes" "$archive_bytes"
-} > "$output"
-chmod 0755 "$output"
-elf_magic=$(od -An -tx1 -N4 "$output" | tr -d '[:space:]')
-if [ "$elf_magic" != 7f454c46 ]; then
-  echo "[error] Generated Linux installer is not a native ELF executable." >&2
+installer_appdir=$temp_dir/vpngate-connect-installer.AppDir
+mkdir -p \
+  "$installer_appdir/usr/bin" \
+  "$installer_appdir/usr/share/applications" \
+  "$installer_appdir/usr/share/icons/hicolor/512x512/apps" \
+  "$installer_appdir/usr/share/vpngate-connect-installer"
+install -m 0755 "$temp_dir/stub" "$installer_appdir/usr/bin/vpngate-installer"
+install -m 0644 "$payload" \
+  "$installer_appdir/usr/share/vpngate-connect-installer/payload.tar.gz"
+install -m 0644 "$icon" "$installer_appdir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png"
+cat > "$installer_appdir/AppRun" <<'APPRUN'
+#!/bin/sh
+set -eu
+appdir=${APPDIR:-}
+if [ -z "$appdir" ] || [ ! -d "$appdir" ]; then
+  appdir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P) || {
+    echo '[error] Could not locate the mounted VPN Gate Connect AppImage.' >&2
+    exit 1
+  }
+else
+  appdir=$(CDPATH= cd -- "$appdir" && pwd -P) || {
+    echo '[error] Could not resolve the mounted VPN Gate Connect AppImage.' >&2
+    exit 1
+  }
+fi
+export VPNGATE_APPDIR="$appdir"
+exec "$appdir/usr/bin/vpngate-installer" "$@"
+APPRUN
+chmod 0755 "$installer_appdir/AppRun"
+
+cat > "$installer_appdir/usr/share/applications/vpngate-connect-installer.desktop" <<'DESKTOP'
+[Desktop Entry]
+Type=Application
+Name=VPN Gate Connect Installer
+Comment=Install, upgrade, or remove VPN Gate Connect
+Exec=AppRun
+Icon=vpngate-connect
+Terminal=false
+Categories=Network;
+StartupNotify=true
+DESKTOP
+chmod 0644 "$installer_appdir/usr/share/applications/vpngate-connect-installer.desktop"
+
+image_tmp=$temp_dir/vpngate-installer-linux-x64.AppImage
+if ! APPIMAGE_EXTRACT_AND_RUN=1 ARCH=x86_64 LDAI_OUTPUT="$image_tmp" \
+  "$linuxdeploy" \
+    --appdir "$installer_appdir" \
+    --desktop-file "$installer_appdir/usr/share/applications/vpngate-connect-installer.desktop" \
+    --icon-file "$installer_appdir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png" \
+    --output appimage; then
+  echo "[error] linuxdeploy could not create the Linux AppImage installer." >&2
+  exit 1
+fi
+if [ ! -s "$image_tmp" ]; then
+  echo "[error] linuxdeploy did not create the expected AppImage: $image_tmp" >&2
+  exit 1
+fi
+chmod 0755 "$image_tmp"
+mv -f -- "$image_tmp" "$output"
+
+# The AppImage runtime must recognize and launch the embedded installer UI.
+if ! APPIMAGE_EXTRACT_AND_RUN=1 "$output" --help >/dev/null; then
+  echo "[error] Generated .AppImage failed its installer help smoke test." >&2
   exit 1
 fi
 
-# Refuse to ship an incomplete native self-extractor.
-if ! "$output" --help >/dev/null; then
-  echo "[error] Generated .run file failed its help smoke test." >&2
-  exit 1
-fi
-
-printf '[ok] Created direct-install Linux Desktop package: %s\n' "$output"
+printf '[ok] Created direct-install Linux AppImage: %s\n' "$output"

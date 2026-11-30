@@ -1502,7 +1502,7 @@ pub async fn cmd_probe(ip_raw: &str) -> io::Result<i32> {
 
 fn installer_asset_for(os: &str, arch: &str) -> Option<&'static str> {
     match (os, arch) {
-        ("linux", "x86_64") => Some("vpngate-installer-linux-x64.run"),
+        ("linux", "x86_64") => Some("vpngate-installer-linux-x64.AppImage"),
         ("windows", "x86_64") => Some("vpngate-installer-windows-x64.msi"),
         ("windows", "aarch64") => Some("vpngate-installer-windows-arm64.msi"),
         ("macos", "aarch64") => Some("vpngate-installer-macos-arm64.pkg"),
@@ -1723,7 +1723,7 @@ mod tests {
         );
         assert_eq!(
             installer_asset_for("linux", "x86_64"),
-            Some("vpngate-installer-linux-x64.run")
+            Some("vpngate-installer-linux-x64.AppImage")
         );
         assert_eq!(
             installer_asset_for("macos", "aarch64"),
