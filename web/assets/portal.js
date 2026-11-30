@@ -55,8 +55,8 @@
   var INSTALLER_RELEASE_URL = "https://github.com/warmaster726/vpngate-connect/releases/latest";
   var INSTALLER_INFO = {
     linux: {
-      hint: "Linux x64 · self-extracting .run",
-      detail: "Download vpngate-installer-linux-x64.run from the latest release, then run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run as your desktop user (not sudo). It installs the GUI and CLI and adds an app-menu shortcut; use --uninstall to remove them."
+      hint: "Linux x64 · click-to-run graphical installer",
+      detail: "Download vpngate-installer-linux-x64.run. In your file manager, enable its executable permission in Properties → Permissions, then double-click it and choose Run if prompted. The graphical flow installs or upgrades the GUI and CLI, creates an app-menu shortcut, and offers to launch the app; open the installer again to uninstall. Run as your desktop user, not sudo. Graphical dialogs use Zenity, YAD, or KDE KDialog (with qdbus for progress)."
     },
     windows: {
       hint: "Windows x64 / ARM64 · MSI",

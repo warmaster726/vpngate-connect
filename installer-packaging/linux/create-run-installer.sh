@@ -6,10 +6,11 @@ usage() {
   cat <<'EOF'
 Usage: create-run-installer.sh <AppDir> <output.run>
 
-The generated .run file embeds the prebuilt VPN Gate Connect GUI and CLI. Running
-it installs both binaries into the current desktop user's account and creates a
-VPN Gate Connect application shortcut that opens the GUI. No client archive is
-downloaded and no separate installer application is left installed.
+The generated .run file embeds the prebuilt VPN Gate Connect GUI and CLI. When
+double-clicked from a graphical desktop, it opens dialogs to install, upgrade,
+or uninstall the per-user app. The normal application shortcut opens the GUI.
+No client archive is downloaded and no separate installer application is left
+installed.
 EOF
 }
 
@@ -72,18 +73,104 @@ Usage:
   vpngate-installer-linux-x64.run --uninstall [--install-dir PATH]
   vpngate-installer-linux-x64.run --help
 
-A normal run installs the prebuilt GUI and CLI for the current desktop user and
-creates a VPN Gate Connect application shortcut that launches the GUI. The
-installation is per-user; do not run this command with sudo. No network access
-or client-archive download is required.
+Double-clicking this installer in a graphical desktop opens an install/upgrade/
+uninstall dialog. In a terminal, a normal run installs the prebuilt GUI and CLI
+for the current desktop user and creates an application shortcut that launches
+the GUI. The installation is per-user; do not run this command with sudo. No
+network access or client-archive download is required.
+
+Graphical mode uses Zenity, YAD, or KDE's KDialog (with qdbus for progress).
 
 Default application directory: $HOME/.local/opt/vpngate-connect
 Default application menu:      $HOME/.local/share/applications
 EOF
 }
 
+# File managers launch executable files without a controlling terminal. Keep
+# terminal and scripted invocations on the existing non-interactive path.
+gui_mode=0
+if [ "$#" -eq 0 ] && [ ! -t 0 ] \
+  && { [ -n "${DISPLAY:-}" ] || [ -n "${WAYLAND_DISPLAY:-}" ]; }; then
+  gui_mode=1
+fi
+
+gui_backend=
+if command -v zenity >/dev/null 2>&1; then
+  gui_backend=zenity
+elif command -v yad >/dev/null 2>&1; then
+  gui_backend=yad
+elif command -v kdialog >/dev/null 2>&1; then
+  gui_backend=kdialog
+fi
+
+gui_error() {
+  title=$1
+  message=$2
+  case "$gui_backend" in
+    zenity)
+      zenity --error --no-markup --title="$title" --text="$message" >/dev/null 2>&1 || true
+      ;;
+    yad)
+      yad --error --no-markup --title="$title" --text="$message" --button=OK:0 >/dev/null 2>&1 || true
+      ;;
+    kdialog)
+      kdialog --title "$title" --error "$message" >/dev/null 2>&1 || true
+      ;;
+    *)
+      if command -v xmessage >/dev/null 2>&1; then
+        xmessage -center -title "$title" "$message" >/dev/null 2>&1 || true
+      elif command -v notify-send >/dev/null 2>&1; then
+        notify-send -u critical "$title" "$message" >/dev/null 2>&1 || true
+      fi
+      ;;
+  esac
+}
+
+gui_info() {
+  title=$1
+  message=$2
+  case "$gui_backend" in
+    zenity)
+      zenity --info --no-markup --title="$title" --text="$message" >/dev/null 2>&1 || true
+      ;;
+    yad)
+      yad --info --no-markup --title="$title" --text="$message" --button=OK:0 >/dev/null 2>&1 || true
+      ;;
+    kdialog)
+      kdialog --title "$title" --msgbox "$message" >/dev/null 2>&1 || true
+      ;;
+  esac
+}
+
+gui_confirm() {
+  title=$1
+  message=$2
+  yes_label=$3
+  no_label=$4
+  case "$gui_backend" in
+    zenity)
+      zenity --question --no-markup --title="$title" --text="$message" \
+        --ok-label="$yes_label" --cancel-label="$no_label" >/dev/null 2>&1
+      ;;
+    yad)
+      yad --question --no-markup --title="$title" --text="$message" \
+        --button="$yes_label:0" --button="$no_label:1" >/dev/null 2>&1
+      ;;
+    kdialog)
+      kdialog --title "$title" --yesno "$message" \
+        --yes-label "$yes_label" --no-label "$no_label" >/dev/null 2>&1
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 fail() {
   echo "[error] $*" >&2
+  if [ "${gui_mode:-0}" -eq 1 ]; then
+    gui_error "VPN Gate Connect Installer" "$*"
+  fi
   exit 1
 }
 
@@ -184,6 +271,201 @@ has_install_marker() {
   [ -f "$install_dir/.vpngate-connect-install" ] \
     && [ "$(cat "$install_dir/.vpngate-connect-install")" = "$install_marker" ]
 }
+
+gui_progress_zenity() {
+  message=$1
+  title=$2
+  (
+    percentage=0
+    while [ ! -f "$gui_status_file" ]; do
+      printf '#%s\n' "$message"
+      if [ "$percentage" -lt 90 ]; then
+        percentage=$((percentage + 5))
+      fi
+      printf '%s\n' "$percentage"
+      sleep 0.3
+    done
+    printf '#Finishing up...\n100\n'
+  ) | zenity --progress --no-cancel --auto-close \
+    --title="$title" --text="$message" --percentage=0 >/dev/null 2>&1 || true
+}
+
+gui_progress_yad() {
+  message=$1
+  title=$2
+  (
+    percentage=0
+    while [ ! -f "$gui_status_file" ]; do
+      printf '#%s\n' "$message"
+      if [ "$percentage" -lt 90 ]; then
+        percentage=$((percentage + 5))
+      fi
+      printf '%s\n' "$percentage"
+      sleep 0.3
+    done
+    printf '#Finishing up...\n100\n'
+  ) | yad --progress --no-buttons --auto-close \
+    --title="$title" --text="$message" --percentage=0 >/dev/null 2>&1 || true
+}
+
+gui_kdialog_wait_notice() {
+  title=$1
+  message=$2
+  gui_info "$title" "$(printf '%s\n\n%s' "$message" \
+    'The operation is running. Close this message; a completion dialog will appear when it finishes.')"
+}
+
+gui_progress_kdialog() {
+  message=$1
+  title=$2
+  qdbus_command=
+  for candidate in qdbus qdbus6 qdbus-qt5; do
+    if command -v "$candidate" >/dev/null 2>&1; then
+      qdbus_command=$(command -v "$candidate")
+      break
+    fi
+  done
+  if [ -z "$qdbus_command" ]; then
+    gui_kdialog_wait_notice "$title" "$message"
+    return 0
+  fi
+
+  progress_ref=$(kdialog --title "$title" --progressbar "$message" 100 2>/dev/null) || {
+    gui_kdialog_wait_notice "$title" "$message"
+    return 0
+  }
+  case "$progress_ref" in
+    *" "*)
+      progress_service=${progress_ref%% *}
+      progress_object=${progress_ref#* }
+      progress_object=${progress_object%% *}
+      ;;
+    *)
+      gui_kdialog_wait_notice "$title" "$message"
+      return 0
+      ;;
+  esac
+  if [ -z "$progress_service" ] || [ -z "$progress_object" ]; then
+    gui_kdialog_wait_notice "$title" "$message"
+    return 0
+  fi
+  if ! "$qdbus_command" "$progress_service" "$progress_object" Set "" maximum 100 \
+    >/dev/null 2>&1; then
+    gui_kdialog_wait_notice "$title" "$message"
+    return 0
+  fi
+
+  progress=0
+  while [ ! -f "$gui_status_file" ]; do
+    if [ "$progress" -lt 90 ]; then
+      progress=$((progress + 5))
+    fi
+    if ! "$qdbus_command" "$progress_service" "$progress_object" \
+      Set "" value "$progress" >/dev/null 2>&1; then
+      break
+    fi
+    sleep 0.3
+  done
+  "$qdbus_command" "$progress_service" "$progress_object" Set "" value 100 \
+    >/dev/null 2>&1 || true
+  "$qdbus_command" "$progress_service" "$progress_object" close \
+    >/dev/null 2>&1 || true
+}
+
+gui_run_operation() {
+  action=$1
+  case "$action" in
+    install)
+      worker_action=install
+      progress_title='Installing VPN Gate Connect'
+      progress_message='Installing or updating the app for this user...'
+      ;;
+    uninstall)
+      worker_action=--uninstall
+      progress_title='Removing VPN Gate Connect'
+      progress_message='Removing the app and its managed shortcut...'
+      ;;
+    *)
+      return 2
+      ;;
+  esac
+
+  gui_temp=$(mktemp -d "${TMPDIR:-/tmp}/vpngate-connect-gui.XXXXXX") \
+    || fail 'Could not create temporary installer state.'
+  chmod 0700 "$gui_temp"
+  gui_log_file=$gui_temp/operation.log
+  gui_status_file=$gui_temp/status
+  (
+    if "$script_path" "$worker_action" >"$gui_log_file" 2>&1; then
+      operation_status=0
+    else
+      operation_status=$?
+    fi
+    printf '%s\n' "$operation_status" > "$gui_status_file"
+  ) &
+  gui_worker=$!
+
+  case "$gui_backend" in
+    zenity) gui_progress_zenity "$progress_message" "$progress_title" ;;
+    yad) gui_progress_yad "$progress_message" "$progress_title" ;;
+    kdialog) gui_progress_kdialog "$progress_message" "$progress_title" ;;
+  esac
+  wait "$gui_worker" 2>/dev/null || true
+  operation_status=$(cat "$gui_status_file" 2>/dev/null || printf '1')
+
+  if [ "$operation_status" = 0 ]; then
+    rm -rf -- "$gui_temp"
+    if [ "$action" = install ]; then
+      gui_info 'VPN Gate Connect' "$(printf 'Installation complete.\n\nApp directory:\n%s\n\nThe application-menu shortcut is ready.' "$install_dir")"
+      if gui_confirm 'VPN Gate Connect' 'Launch VPN Gate Connect now?' 'Launch' 'Not now'; then
+        ( "$install_dir/AppRun" </dev/null >/dev/null 2>&1 & )
+      fi
+    else
+      gui_info 'VPN Gate Connect' 'VPN Gate Connect and its managed application shortcut have been removed.'
+    fi
+    return 0
+  fi
+
+  operation_log=$(tail -n 20 "$gui_log_file" 2>/dev/null || true)
+  [ -n "$operation_log" ] || operation_log='No diagnostic output was produced.'
+  operation_message=$(printf 'The operation did not finish successfully. Details:\n\n%s' "$operation_log")
+  rm -rf -- "$gui_temp"
+  gui_error 'VPN Gate Connect Installer' "$operation_message"
+  return 1
+}
+
+if [ "$gui_mode" -eq 1 ]; then
+  [ -n "$gui_backend" ] || fail 'Click-to-install needs a desktop dialog tool: Zenity, YAD, or KDE KDialog. Install one from your distribution or run this installer in a terminal.'
+
+  if [ ! -L "$install_dir" ] && has_install_marker; then
+    upgrade_prompt=$(printf 'VPN Gate Connect is already installed at:\n%s\n\nUpgrade or repair it?' "$install_dir")
+    if gui_confirm 'VPN Gate Connect' "$upgrade_prompt" 'Upgrade' 'More options'; then
+      gui_action=install
+    elif gui_confirm 'Uninstall VPN Gate Connect' \
+      'Remove the managed application directory and application-menu shortcut?' \
+      'Uninstall' 'Keep installed'; then
+      gui_action=uninstall
+    else
+      exit 0
+    fi
+  else
+    if [ -e "$install_dir" ] || [ -L "$install_dir" ]; then
+      fail "Refusing to overwrite an unrecognized install directory: $install_dir"
+    fi
+    install_prompt=$(printf 'Install the GUI and CLI for this user?\n\nInstall location:\n%s' "$install_dir")
+    if gui_confirm 'Install VPN Gate Connect' "$install_prompt" 'Install' 'Cancel'; then
+      gui_action=install
+    else
+      exit 0
+    fi
+  fi
+
+  if gui_run_operation "$gui_action"; then
+    exit 0
+  else
+    exit 1
+  fi
+fi
 
 if [ "$mode" = uninstall ]; then
   if [ -L "$install_dir" ] || [ ! -d "$install_dir" ]; then

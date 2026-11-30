@@ -330,7 +330,7 @@ jobs:
 
   linux-x64:
     needs: validate
-    name: Linux x64 self-extracting installer
+    name: Linux x64 click-to-run installer
     # Build on the oldest supported Ubuntu LTS runner to keep the client glibc baseline lower.
     runs-on: ubuntu-22.04
     steps:
@@ -374,7 +374,7 @@ jobs:
             --version "$version" \
             --output "$RUNNER_TEMP/vpngate-client-linux-x64.tar.gz"
 
-      - name: Build Linux Desktop AppDir and self-extracting installer
+      - name: Build Linux Desktop AppDir and click-to-run installer
         shell: bash
         run: |
           set -euo pipefail
@@ -466,6 +466,71 @@ jobs:
           test ! -e "$smoke_prefix"
           test ! -e "$desktop_file"
           cat "$RUNNER_TEMP/linux-run-install.log" "$RUNNER_TEMP/linux-run-upgrade.log" "$RUNNER_TEMP/linux-run-uninstall.log"
+
+          # Exercise the file-manager path without requiring a real desktop or display server.
+          gui_home="$RUNNER_TEMP/vpngate-linux-gui-smoke-home"
+          gui_prefix="$gui_home/.local/opt/vpngate-connect"
+          dialog_bin="$RUNNER_TEMP/vpngate-linux-dialog-mock"
+          mkdir -p "$gui_home" "$dialog_bin"
+          cat > "$dialog_bin/zenity" <<'EOF'
+          #!/usr/bin/env bash
+          set -euo pipefail
+          printf '%s\n' "$*" >> "$ZENITY_LOG"
+          case "${1:-}" in
+            --question)
+              count=0
+              [[ ! -f "$ZENITY_COUNT" ]] || count="$(cat "$ZENITY_COUNT")"
+              count=$((count + 1))
+              printf '%s\n' "$count" > "$ZENITY_COUNT"
+              answer="$(sed -n "${count}p" "$ZENITY_ANSWERS")"
+              [[ "$answer" == yes ]]
+              ;;
+            --progress)
+              cat >/dev/null
+              ;;
+            --info|--error)
+              :
+              ;;
+            *) exit 2 ;;
+          esac
+          EOF
+          chmod 0755 "$dialog_bin/zenity"
+          gui_desktop_file="$gui_home/.local/share/applications/vpngate-connect.desktop"
+          printf 'yes\nno\n' > "$RUNNER_TEMP/linux-gui-install-answers.txt"
+          PATH="$dialog_bin:$PATH" DISPLAY=:99 HOME="$gui_home" \
+            XDG_DATA_HOME="$gui_home/.local/share" \
+            ZENITY_LOG="$RUNNER_TEMP/linux-gui-dialogs.log" \
+            ZENITY_COUNT="$RUNNER_TEMP/linux-gui-install-count.txt" \
+            ZENITY_ANSWERS="$RUNNER_TEMP/linux-gui-install-answers.txt" \
+            "$installer" > "$RUNNER_TEMP/linux-gui-install.log" 2>&1
+          test -x "$gui_prefix/AppRun"
+          test -x "$gui_prefix/usr/bin/vpngate"
+          test -x "$gui_prefix/usr/bin/vpngate-gui"
+          test -f "$gui_desktop_file"
+          grep -Fq -- '--progress' "$RUNNER_TEMP/linux-gui-dialogs.log"
+          grep -Fq 'Installation complete.' "$RUNNER_TEMP/linux-gui-dialogs.log"
+
+          printf 'yes\nno\n' > "$RUNNER_TEMP/linux-gui-upgrade-answers.txt"
+          PATH="$dialog_bin:$PATH" DISPLAY=:99 HOME="$gui_home" \
+            XDG_DATA_HOME="$gui_home/.local/share" \
+            ZENITY_LOG="$RUNNER_TEMP/linux-gui-dialogs.log" \
+            ZENITY_COUNT="$RUNNER_TEMP/linux-gui-upgrade-count.txt" \
+            ZENITY_ANSWERS="$RUNNER_TEMP/linux-gui-upgrade-answers.txt" \
+            "$installer" > "$RUNNER_TEMP/linux-gui-upgrade.log" 2>&1
+          test -x "$gui_prefix/AppRun"
+          test -f "$gui_desktop_file"
+          grep -Fq 'Upgrade or repair it?' "$RUNNER_TEMP/linux-gui-dialogs.log"
+
+          printf 'no\nyes\n' > "$RUNNER_TEMP/linux-gui-uninstall-answers.txt"
+          PATH="$dialog_bin:$PATH" DISPLAY=:99 HOME="$gui_home" \
+            XDG_DATA_HOME="$gui_home/.local/share" \
+            ZENITY_LOG="$RUNNER_TEMP/linux-gui-dialogs.log" \
+            ZENITY_COUNT="$RUNNER_TEMP/linux-gui-uninstall-count.txt" \
+            ZENITY_ANSWERS="$RUNNER_TEMP/linux-gui-uninstall-answers.txt" \
+            "$installer" > "$RUNNER_TEMP/linux-gui-uninstall.log" 2>&1
+          test ! -e "$gui_prefix"
+          test ! -e "$gui_desktop_file"
+          grep -Fq 'Uninstall VPN Gate Connect' "$RUNNER_TEMP/linux-gui-dialogs.log"
 
       - name: Upload Linux .run without an outer artifact ZIP
         uses: actions/upload-artifact@v7

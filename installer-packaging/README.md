@@ -5,7 +5,7 @@ Version **0.5.4** installers embed the prebuilt `vpngate-gui` desktop applicatio
 ## Installed application
 
 - **Windows x64 and ARM64:** the MSI installs `vpngate.exe`, `vpngate-gui.exe`, and the license under `%LOCALAPPDATA%\Programs\VPN Gate Connect`. The Start Menu shortcut **VPN Gate Connect** targets `vpngate-gui.exe`; uninstall or upgrade the app through Windows Installed apps.
-- **Linux x64:** run the `.run` file as the desktop user, without `sudo`. It installs the embedded AppDir under `~/.local/opt/vpngate-connect` and creates `~/.local/share/applications/vpngate-connect.desktop`, whose launcher opens the GUI. Use `--install-dir PATH` to select another absolute install directory and `--uninstall` to remove the managed app and shortcut.
+- **Linux x64:** make the downloaded `.run` executable in your file manager (for example, Properties → Permissions → “Allow executing file as program”), then double-click it and choose **Run** if prompted. The graphical flow installs or upgrades the embedded AppDir under `~/.local/opt/vpngate-connect`, creates the app-menu shortcut, and offers to launch the GUI. Open the installer again to upgrade/repair or uninstall. Run as the desktop user, without `sudo`. Graphical mode uses Zenity, YAD, or KDE KDialog (with `qdbus` for progress) and manages the default per-user location. CLI flags remain available for custom paths; pass the same `--install-dir PATH` when upgrading or uninstalling that install.
 - **macOS Apple Silicon (ARM64):** the unsigned `.pkg` installs `VPN Gate Connect.app` in `/Applications`. The app bundle launches `vpngate-gui` and places `vpngate` beside it so the GUI can find its CLI action service. There is no postinstall helper or separate installer app. macOS Intel and Linux ARM64 assets are not published.
 
 The Linux x64 binaries are built on Ubuntu 22.04 to keep their glibc baseline lower; older Linux distributions are not guaranteed to run them.
@@ -30,7 +30,7 @@ The checked-in version in `assets/desktop-version.txt` is the single source for 
 `build-installers.yml` supports both manual `workflow_dispatch` and reusable `workflow_call` invocations. It builds the client binaries on native runners (including Windows ARM64 and Apple Silicon), stages the binaries directly into each installer, and also creates the optional standalone client archives. Before publishing, it validates the production packages and exercises local installation and removal without relying on a release download:
 
 - Each Windows architecture installs and removes a smoke MSI; validation checks that the MSI contains the CLI and GUI, that the Start Menu shortcut points to the GUI, and that no separate installer executable is embedded.
-- Linux installs the self-extracting `.run` into an isolated per-user directory, checks the app shortcut and CLI, tests an in-place upgrade, then removes the app and shortcut.
+- Linux exercises both the self-extracting `.run` CLI and the click-to-run dialog flow with a mocked desktop dialog backend. The smoke test checks GUI install, progress/result dialogs, app shortcut and CLI, upgrade, and managed uninstall without requiring a display server.
 - macOS inspects the `.pkg` payload, installs the app bundle locally, verifies its GUI entry point and CLI binary, then removes the app. The package has no network-dependent postinstall script.
 
 These checks validate payload delivery and install/uninstall behavior, not a live VPN connection or launching the GUI on the hosted runner's display server.
@@ -43,6 +43,6 @@ The `publish-release.yml` tag trigger calls the same reusable build/test workflo
 - `windows/VpngateConnect.wxs` authors the per-user MSI, its direct prebuilt payload, and a Start Menu shortcut targeting the GUI.
 - `windows/generate-payload-wxs.py` creates stable WiX components for the CLI, GUI, license, and documentation; it rejects installer-app executables and symlinks.
 - `windows/validate-msi.ps1` inspects the production MSI database, builds an architecture-matched smoke MSI, and verifies direct app installation, CLI execution, shortcut targeting, uninstall, and cleanup.
-- `linux/create-run-installer.sh` wraps the GUI AppDir as a self-extracting per-user `.run` installer with `--install-dir` and `--uninstall` support.
+- `linux/create-run-installer.sh` wraps the GUI AppDir as a self-extracting per-user `.run` installer with native Zenity/YAD/KDialog dialogs for file-manager install, upgrade, launch, and uninstall, plus `--install-dir` and `--uninstall` terminal support.
 
 The Rust installer/maintenance crate remains available in the source tree for archive-based tooling and its tests; it is not installed or packaged as the user-facing Desktop product.

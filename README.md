@@ -40,12 +40,7 @@ Each completed release publishes **versioned GitHub Release assets** on the [lat
 
 Available installers:
 
-- **Linux x64:** `vpngate-installer-linux-x64.run` — mark the downloaded `.run` executable and run it as your desktop user (do not use `sudo`):
-  ```bash
-  chmod +x vpngate-installer-linux-x64.run
-  ./vpngate-installer-linux-x64.run
-  ```
-  It installs the GUI and CLI per-user and creates an application-menu shortcut that launches the GUI. Use `--install-dir PATH` to choose another absolute install directory or `--uninstall` to remove the app and shortcut.
+- **Linux x64:** `vpngate-installer-linux-x64.run` — in your file manager, open the downloaded file’s **Properties → Permissions**, enable **Allow executing file as program** (wording varies by desktop), then double-click it and choose **Run** if prompted. The graphical installer installs or upgrades the GUI and CLI for your user, creates the app-menu shortcut, and offers to launch the GUI. Open the `.run` again to upgrade/repair or uninstall. Do not use `sudo`. Graphical dialogs require Zenity, YAD, or KDE KDialog (with `qdbus` for progress); the GUI manages the default per-user location. For a custom location, use the terminal fallback `chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run --install-dir PATH` and pass the same `--install-dir PATH` for later upgrades or `--uninstall`.
 - **Windows x64:** `vpngate-installer-windows-x64.msi`; **Windows ARM64:** `vpngate-installer-windows-arm64.msi` — download and run the MSI matching the PC architecture. The per-user Start Menu shortcut **VPN Gate Connect** launches the installed desktop GUI. Uninstall or upgrade it through **Settings → Apps → Installed apps**.
 - **macOS Apple Silicon (ARM64):** `vpngate-installer-macos-arm64.pkg` — download and open the package. It installs **VPN Gate Connect.app** directly into `/Applications`; open the app from Finder or Launchpad. Remove the app from `/Applications` to uninstall. No macOS Intel (x64) installer is published.
 
