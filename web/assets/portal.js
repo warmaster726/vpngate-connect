@@ -56,7 +56,7 @@
   var INSTALLER_INFO = {
     linux: {
       hint: "Linux x64 · click-to-run graphical installer",
-      detail: "Download vpngate-installer-linux-x64.run. In your file manager, enable its executable permission in Properties → Permissions, then double-click it and choose Run if prompted. The graphical flow installs or upgrades the GUI and CLI, creates an app-menu shortcut, and offers to launch the app; open the installer again to uninstall. Run as your desktop user, not sudo. Graphical dialogs use Zenity, YAD, or KDE KDialog (with qdbus for progress)."
+      detail: "Download vpngate-installer-linux-x64.run. It is a native x86-64 ELF self-extractor, not a shell script, so it avoids opening in a text editor. Double-click it; if your download is not marked executable, enable execution in the file’s Properties → Permissions and choose Run if prompted. The graphical flow installs or upgrades the GUI and CLI, creates an app-menu shortcut, offers to launch the app, and can uninstall when opened again. Run as your desktop user, not sudo. Dialogs use Zenity, YAD, or KDE KDialog (with qdbus for progress)."
     },
     windows: {
       hint: "Windows x64 / ARM64 · MSI",

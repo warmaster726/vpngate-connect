@@ -5,10 +5,10 @@ Version **0.5.4** installers embed the prebuilt `vpngate-gui` desktop applicatio
 ## Installed application
 
 - **Windows x64 and ARM64:** the MSI installs `vpngate.exe`, `vpngate-gui.exe`, and the license under `%LOCALAPPDATA%\Programs\VPN Gate Connect`. The Start Menu shortcut **VPN Gate Connect** targets `vpngate-gui.exe`; uninstall or upgrade the app through Windows Installed apps.
-- **Linux x64:** make the downloaded `.run` executable in your file manager (for example, Properties → Permissions → “Allow executing file as program”), then double-click it and choose **Run** if prompted. The graphical flow installs or upgrades the embedded AppDir under `~/.local/opt/vpngate-connect`, creates the app-menu shortcut, and offers to launch the GUI. Open the installer again to upgrade/repair or uninstall. Run as the desktop user, without `sudo`. Graphical mode uses Zenity, YAD, or KDE KDialog (with `qdbus` for progress) and manages the default per-user location. CLI flags remain available for custom paths; pass the same `--install-dir PATH` when upgrading or uninstalling that install.
+- **Linux x64:** the `.run` is a native x86-64 ELF self-extractor rather than a shell script, so it avoids the shell-script-to-text-editor association. Double-click it; if the download is not marked executable, use the file manager’s Properties → Permissions to allow execution, then choose **Run** if prompted. The graphical flow installs or upgrades the embedded AppDir under `~/.local/opt/vpngate-connect`, creates the app-menu shortcut, and offers to launch the GUI. Open the installer again to upgrade/repair or uninstall. Run as the desktop user, without `sudo`. Graphical mode uses Zenity, YAD, or KDE KDialog (with `qdbus` for progress) and manages the default per-user location. CLI flags remain available for custom paths; pass the same `--install-dir PATH` when upgrading or uninstalling that install.
 - **macOS Apple Silicon (ARM64):** the unsigned `.pkg` installs `VPN Gate Connect.app` in `/Applications`. The app bundle launches `vpngate-gui` and places `vpngate` beside it so the GUI can find its CLI action service. There is no postinstall helper or separate installer app. macOS Intel and Linux ARM64 assets are not published.
 
-The Linux x64 binaries are built on Ubuntu 22.04 to keep their glibc baseline lower; older Linux distributions are not guaranteed to run them.
+The Linux x64 binaries and native ELF launcher are built on Ubuntu 22.04. The launcher is dynamically linked and requires glibc 2.34 or newer to start; older Linux distributions may not launch the installer, and the bundled app has its own runtime requirements. Linux ARM64 and 32-bit builds are not published.
 
 ## Release assets
 
@@ -43,6 +43,6 @@ The `publish-release.yml` tag trigger calls the same reusable build/test workflo
 - `windows/VpngateConnect.wxs` authors the per-user MSI, its direct prebuilt payload, and a Start Menu shortcut targeting the GUI.
 - `windows/generate-payload-wxs.py` creates stable WiX components for the CLI, GUI, license, and documentation; it rejects installer-app executables and symlinks.
 - `windows/validate-msi.ps1` inspects the production MSI database, builds an architecture-matched smoke MSI, and verifies direct app installation, CLI execution, shortcut targeting, uninstall, and cleanup.
-- `linux/create-run-installer.sh` wraps the GUI AppDir as a self-extracting per-user `.run` installer with native Zenity/YAD/KDialog dialogs for file-manager install, upgrade, launch, and uninstall, plus `--install-dir` and `--uninstall` terminal support.
+- `linux/create-run-installer.sh` builds the GUI AppDir into a native ELF self-extracting `.run` launcher, using `linux/run-launcher.c` to dispatch the embedded installer script and archive. The per-user GUI flow supports install, upgrade, launch, and uninstall with Zenity/YAD/KDialog; CLI flags include `--install-dir` and `--uninstall`.
 
 The Rust installer/maintenance crate remains available in the source tree for archive-based tooling and its tests; it is not installed or packaged as the user-facing Desktop product.

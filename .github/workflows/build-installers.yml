@@ -421,6 +421,7 @@ jobs:
           installer="$RUNNER_TEMP/vpngate-installer-linux-x64.run"
           sh installer-packaging/linux/create-run-installer.sh "$appdir" "$installer"
           test -x "$installer"
+          file "$installer" | grep -Fq 'ELF 64-bit'
           "$installer" --help
 
           smoke_home="$RUNNER_TEMP/vpngate-linux-smoke-home"

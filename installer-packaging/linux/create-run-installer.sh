@@ -6,11 +6,11 @@ usage() {
   cat <<'EOF'
 Usage: create-run-installer.sh <AppDir> <output.run>
 
-The generated .run file embeds the prebuilt VPN Gate Connect GUI and CLI. When
-double-clicked from a graphical desktop, it opens dialogs to install, upgrade,
-or uninstall the per-user app. The normal application shortcut opens the GUI.
-No client archive is downloaded and no separate installer application is left
-installed.
+The generated .run is a native x86-64 ELF self-extractor, not a shell script. It
+embeds the prebuilt VPN Gate Connect GUI and CLI. Double-clicking from a
+compatible graphical desktop opens dialogs to install, upgrade, or uninstall
+the per-user app. The normal application shortcut opens the GUI. No client
+archive is downloaded and no separate installer application is left installed.
 EOF
 }
 
@@ -21,6 +21,7 @@ fi
 
 appdir=$1
 output=$2
+builder_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd -P)
 if [ ! -d "$appdir" ] || [ ! -x "$appdir/AppRun" ]; then
   echo "[error] AppDir must contain an executable AppRun: $appdir" >&2
   exit 1
@@ -56,12 +57,32 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
+machine=$(uname -m)
+case "$machine" in
+  x86_64|amd64) ;;
+  *)
+    echo "[error] The click-to-run Linux installer is built for x86_64, not $machine." >&2
+    exit 1
+    ;;
+esac
+compiler=${CC:-cc}
+if ! command -v "$compiler" >/dev/null 2>&1; then
+  echo "[error] A C compiler is required to build the native Linux launcher: $compiler" >&2
+  exit 1
+fi
+launcher="$temp_dir/launcher"
+"$compiler" \
+  -std=c11 -O2 -Wall -Wextra -Werror -D_FILE_OFFSET_BITS=64 \
+  -fPIE -fstack-protector-strong -D_FORTIFY_SOURCE=2 \
+  -pie -Wl,-z,relro,-z,now -Wl,-z,noexecstack \
+  -o "$launcher" "$builder_dir/run-launcher.c"
+
 payload="$temp_dir/payload.tar.gz"
 tar -czf "$payload" -C "$appdir" .
 
 cat > "$temp_dir/stub" <<'STUB'
 #!/bin/sh
-# Self-extracting VPN Gate Connect Desktop installer. The compressed AppDir follows the marker.
+# VPN Gate Connect Desktop installer script, extracted by the native ELF launcher.
 set -eu
 
 usage() {
@@ -174,20 +195,8 @@ fail() {
   exit 1
 }
 
-script_path=$0
-case "$script_path" in
-  /*) ;;
-  */*) script_path=$(pwd -P)/$script_path ;;
-  *)
-    if [ -f "$script_path" ]; then
-      script_path=$(pwd -P)/$script_path
-    else
-      script_path=$(command -v "$script_path") || fail "Could not locate this installer file."
-    fi
-    ;;
-esac
-script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || fail "Could not locate the installer directory."
-script_path=$script_dir/$(basename -- "$script_path")
+installer_self=${VPNGATE_RUN_SELF:-}
+[ -n "$installer_self" ] || fail 'Native launcher path is unavailable.'
 
 mode=install
 install_dir_override=
@@ -396,7 +405,7 @@ gui_run_operation() {
   gui_log_file=$gui_temp/operation.log
   gui_status_file=$gui_temp/status
   (
-    if "$script_path" "$worker_action" >"$gui_log_file" 2>&1; then
+    if "$installer_self" "$worker_action" >"$gui_log_file" 2>&1; then
       operation_status=0
     else
       operation_status=$?
@@ -500,10 +509,6 @@ elif [ -e "$desktop_file" ] && ! grep -Fqx "$desktop_marker" "$desktop_file"; th
   fail "Refusing to overwrite an application shortcut not owned by this installer: $desktop_file"
 fi
 
-marker='__VPNGATE_RUN_PAYLOAD_V2__'
-payload_line=$(awk -v marker="$marker" '$0 == marker { print NR + 1; exit }' "$script_path")
-[ -n "$payload_line" ] || fail "Embedded Desktop payload marker is missing."
-
 temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/vpngate-connect-installer.XXXXXX") \
   || fail "Could not create temporary extraction storage."
 stage=
@@ -526,8 +531,12 @@ trap 'exit 129' HUP
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-if ! tail -n "+$payload_line" "$script_path" | tar -xz -C "$temp_dir"; then
-  fail "Could not extract the embedded Desktop payload."
+payload_archive=$temp_dir/payload.tar.gz
+if ! "$installer_self" --vpngate-internal-extract-payload "$payload_archive"; then
+  fail "Could not extract the embedded Desktop archive."
+fi
+if ! tar -xz -f "$payload_archive" -C "$temp_dir"; then
+  fail "Could not unpack the embedded Desktop payload."
 fi
 for required in "$temp_dir/AppRun" "$temp_dir/usr/bin/vpngate" "$temp_dir/usr/bin/vpngate-gui"; do
   [ -x "$required" ] || fail "The embedded Desktop payload is incomplete: $required"
@@ -602,15 +611,23 @@ echo "[ok] The VPN Gate Connect application shortcut launches the GUI."
 exit 0
 STUB
 
-marker='__VPNGATE_RUN_PAYLOAD_V2__'
+shell_bytes=$(wc -c < "$temp_dir/stub" | tr -d '[:space:]')
+archive_bytes=$(wc -c < "$payload" | tr -d '[:space:]')
 {
+  cat "$launcher"
   cat "$temp_dir/stub"
-  printf '%s\n' "$marker"
+  printf '\n__VPNGATE_EMBEDDED_DATA_V1__\n'
   cat "$payload"
+  printf 'VPGTRUN2%020d%020d\n' "$shell_bytes" "$archive_bytes"
 } > "$output"
 chmod 0755 "$output"
+elf_magic=$(od -An -tx1 -N4 "$output" | tr -d '[:space:]')
+if [ "$elf_magic" != 7f454c46 ]; then
+  echo "[error] Generated Linux installer is not a native ELF executable." >&2
+  exit 1
+fi
 
-# Refuse to ship an incomplete self-extractor.
+# Refuse to ship an incomplete native self-extractor.
 if ! "$output" --help >/dev/null; then
   echo "[error] Generated .run file failed its help smoke test." >&2
   exit 1
