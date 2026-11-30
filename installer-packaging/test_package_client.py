@@ -44,24 +44,44 @@ class ClientPackageTests(unittest.TestCase):
                 cli_info = archive.getmember("bin/vpngate")
                 self.assertEqual(cli_info.mode & 0o777, 0o755)
 
-    def test_windows_package_uses_exe_names_and_rejects_version_mismatch(self) -> None:
+    def test_windows_x64_and_arm64_packages_use_exe_names(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             cli = root / "vpngate.exe"
             gui = root / "vpngate-gui.exe"
-            output = root / "vpngate-client-windows-x64.tar.gz"
             cli.write_bytes(b"prebuilt-windows-cli")
             gui.write_bytes(b"prebuilt-windows-gui")
 
-            build_package(REPOSITORY_ROOT, cli, gui, "windows-x64", VERSION, output)
-            with tarfile.open(output, "r:gz") as archive:
-                self.assertIn("bin/vpngate.exe", archive.getnames())
-                self.assertIn("bin/vpngate-gui.exe", archive.getnames())
-                self.assertIn("assets/vpngate.ico", archive.getnames())
-                self.assertIn("assets/vpngate-256.png", archive.getnames())
+            for architecture in ("x64", "arm64"):
+                target = f"windows-{architecture}"
+                output = root / f"vpngate-client-{target}.tar.gz"
+                with self.subTest(target=target):
+                    build_package(REPOSITORY_ROOT, cli, gui, target, VERSION, output)
+                    with tarfile.open(output, "r:gz") as archive:
+                        names = archive.getnames()
+                        metadata = json.load(archive.extractfile("package.json"))
+                        self.assertEqual(metadata["target"], target)
+                        self.assertIn("bin/vpngate.exe", names)
+                        self.assertIn("bin/vpngate-gui.exe", names)
+                        self.assertIn("assets/vpngate.ico", names)
+                        self.assertIn("assets/vpngate-256.png", names)
 
             with self.assertRaisesRegex(ValueError, "does not match"):
-                build_package(REPOSITORY_ROOT, cli, gui, "windows-x64", "0.0.1", output)
+                build_package(REPOSITORY_ROOT, cli, gui, "windows-arm64", "0.0.1", output)
+
+    def test_macos_arm64_package_is_supported(self) -> None:
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            cli = root / "vpngate"
+            gui = root / "vpngate-gui"
+            output = root / "vpngate-client-macos-arm64.tar.gz"
+            cli.write_bytes(b"prebuilt-macos-cli")
+            gui.write_bytes(b"prebuilt-macos-gui")
+
+            build_package(REPOSITORY_ROOT, cli, gui, "macos-arm64", VERSION, output)
+            with tarfile.open(output, "r:gz") as archive:
+                self.assertIn("bin/vpngate", archive.getnames())
+                self.assertIn("bin/vpngate-gui", archive.getnames())
 
     def test_targets_without_release_assets_are_rejected(self) -> None:
         with tempfile.TemporaryDirectory() as temporary:
@@ -71,7 +91,7 @@ class ClientPackageTests(unittest.TestCase):
             output = root / "client.tar.gz"
             cli.write_bytes(b"cli")
             gui.write_bytes(b"gui")
-            for target in ("linux-arm64", "windows-arm64"):
+            for target in ("linux-arm64", "macos-x64"):
                 with self.subTest(target=target):
                     with self.assertRaisesRegex(ValueError, "unsupported package target"):
                         build_package(REPOSITORY_ROOT, cli, gui, target, VERSION, output)

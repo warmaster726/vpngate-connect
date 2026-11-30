@@ -46,13 +46,13 @@ Available installers:
   ./vpngate-installer-linux-x64.run
   ```
   The GUI installs per-user. For a confirmed system-wide CLI install or uninstall, use `sudo ./vpngate-installer-linux-x64.run install --yes` or `sudo ./vpngate-installer-linux-x64.run uninstall --yes`.
-- **Windows x64:** `vpngate-installer-windows-x64.msi` — download and run the MSI. It installs the client per-user. The Start Menu entry **VPN Gate Connect Installer** opens the Rust installer GUI; uninstall the client and helper through **Settings → Apps → Installed apps**.
-- **macOS Intel:** `vpngate-installer-macos-x64.pkg`; **Apple Silicon:** `vpngate-installer-macos-arm64.pkg` — download the package matching the Mac and open it. These unsigned packages install the client with the system workflow and leave **VPN Gate Connect Installer.app** in `/Applications` for later GUI maintenance. To uninstall the client from Terminal, run:
+- **Windows x64:** `vpngate-installer-windows-x64.msi`; **Windows ARM64:** `vpngate-installer-windows-arm64.msi` — download and run the MSI matching the PC architecture. It installs the client per-user. The Start Menu entry **VPN Gate Connect Installer** opens the Rust installer GUI; uninstall the client and helper through **Settings → Apps → Installed apps**.
+- **macOS Apple Silicon (ARM64):** `vpngate-installer-macos-arm64.pkg` — download and open the package. The unsigned package installs the client with the system workflow and leaves **VPN Gate Connect Installer.app** in `/Applications` for later GUI maintenance. No macOS Intel (x64) installer is published. To uninstall the client from Terminal, run:
   ```bash
   sudo "/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer" uninstall --yes
   ```
 
-Each installer wrapper carries the installer helper and packaging metadata. The matching `vpngate-client-<platform>.tar.gz` release asset contains the **prebuilt CLI and desktop GUI**. During installation the helper downloads that archive, validates its release version, platform, and per-file SHA-256 manifest, then installs it. Target machines do not download source, install Rust/MinGW, or compile the app. Network access is required for this versioned archive download. Current installer targets are Linux x64, Windows x64, macOS Intel, and macOS Apple Silicon; Linux ARM64 and Windows ARM64 do not yet have installer assets. The Linux client archive is built on Ubuntu 22.04 to keep its glibc baseline lower; older Linux distributions are not guaranteed to run it.
+Each installer wrapper carries the installer helper and packaging metadata. The matching `vpngate-client-<platform>.tar.gz` release asset contains the **prebuilt CLI and desktop GUI**. During installation the helper downloads that archive, validates its release version, platform, and per-file SHA-256 manifest, then installs it. Target machines do not download source, install Rust/MinGW, or compile the app. Network access is required for this versioned archive download. Installer targets are Linux x64, Windows x64 and ARM64, and macOS Apple Silicon (ARM64). macOS Intel (x64) and Linux ARM64 installer/client assets are not published. The Linux client archive is built on Ubuntu 22.04 to keep its glibc baseline lower; older Linux distributions are not guaranteed to run it.
 
 ---
 

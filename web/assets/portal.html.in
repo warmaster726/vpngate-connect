@@ -131,14 +131,14 @@
           <div class="pill-row" id="install-os-pills" style="margin-top:8px">
             <button type="button" class="chip active" data-install-os="linux">Linux x64</button>
             <button type="button" class="chip" data-install-os="macos">macOS</button>
-            <button type="button" class="chip" data-install-os="windows">Windows x64</button>
+            <button type="button" class="chip" data-install-os="windows">Windows x64 / ARM64</button>
           </div>
           <div class="card-subtitle" id="install-os-hint" style="margin-top:8px">Linux x64 · self-extracting .run</div>
           <div class="card-subtitle" id="install-os-info" style="margin-top:6px">From the latest GitHub Release, download vpngate-installer-linux-x64.run. Run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run; add uninstall to the command to remove the client.</div>
           <div style="margin-top:10px">
             <a class="btn btn-sm" id="desktop-installer-link" href="https://github.com/warmaster726/vpngate-connect/releases/latest" target="_blank" rel="noopener noreferrer">Open latest GitHub Release</a>
           </div>
-          <div class="card-subtitle" style="margin-top:8px">Release assets are unsigned but remain available unless removed. Packages are available for Linux x64, Windows x64, macOS Intel, and Apple Silicon; Linux ARM64 and Windows ARM64 do not have installer packages yet.</div>
+          <div class="card-subtitle" style="margin-top:8px">Release assets are unsigned but remain available unless removed. Packages are available for Linux x64, Windows x64 and ARM64, and macOS Apple Silicon (ARM64); macOS Intel and Linux ARM64 installers are not published.</div>
         </details>
       </div>
 

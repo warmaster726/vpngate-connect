@@ -1500,32 +1500,18 @@ pub async fn cmd_probe(ip_raw: &str) -> io::Result<i32> {
     Ok(0)
 }
 
+fn installer_asset_for(os: &str, arch: &str) -> Option<&'static str> {
+    match (os, arch) {
+        ("linux", "x86_64") => Some("vpngate-installer-linux-x64.run"),
+        ("windows", "x86_64") => Some("vpngate-installer-windows-x64.msi"),
+        ("windows", "aarch64") => Some("vpngate-installer-windows-arm64.msi"),
+        ("macos", "aarch64") => Some("vpngate-installer-macos-arm64.pkg"),
+        _ => None,
+    }
+}
+
 fn installer_asset_for_current_host() -> Option<&'static str> {
-    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
-    {
-        Some("vpngate-installer-linux-x64.run")
-    }
-    #[cfg(all(target_os = "windows", target_arch = "x86_64"))]
-    {
-        Some("vpngate-installer-windows-x64.msi")
-    }
-    #[cfg(all(target_os = "macos", target_arch = "x86_64"))]
-    {
-        Some("vpngate-installer-macos-x64.pkg")
-    }
-    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
-    {
-        Some("vpngate-installer-macos-arm64.pkg")
-    }
-    #[cfg(not(any(
-        all(target_os = "linux", target_arch = "x86_64"),
-        all(target_os = "windows", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "x86_64"),
-        all(target_os = "macos", target_arch = "aarch64")
-    )))]
-    {
-        None
-    }
+    installer_asset_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
 fn try_open_url(url: &str) -> bool {
@@ -1715,23 +1701,36 @@ async fn prompt_and_open_installer_release(
 mod tests {
     use std::fs;
 
-    use super::{cmd_reset_cooldowns, installer_asset_for_current_host, quote_windows_arg};
+    use super::{
+        cmd_reset_cooldowns, installer_asset_for, installer_asset_for_current_host,
+        quote_windows_arg,
+    };
     use vpngate_core::{AppPaths, CooldownStore, VpnProtocol, load_cooldowns, now_unix_secs};
 
     #[test]
     fn updater_selects_only_a_release_asset_built_for_this_host() {
-        let expected = if cfg!(all(target_os = "linux", target_arch = "x86_64")) {
-            Some("vpngate-installer-linux-x64.run")
-        } else if cfg!(all(target_os = "windows", target_arch = "x86_64")) {
+        assert_eq!(
+            installer_asset_for_current_host(),
+            installer_asset_for(std::env::consts::OS, std::env::consts::ARCH)
+        );
+        assert_eq!(
+            installer_asset_for("windows", "x86_64"),
             Some("vpngate-installer-windows-x64.msi")
-        } else if cfg!(all(target_os = "macos", target_arch = "x86_64")) {
-            Some("vpngate-installer-macos-x64.pkg")
-        } else if cfg!(all(target_os = "macos", target_arch = "aarch64")) {
+        );
+        assert_eq!(
+            installer_asset_for("windows", "aarch64"),
+            Some("vpngate-installer-windows-arm64.msi")
+        );
+        assert_eq!(
+            installer_asset_for("linux", "x86_64"),
+            Some("vpngate-installer-linux-x64.run")
+        );
+        assert_eq!(
+            installer_asset_for("macos", "aarch64"),
             Some("vpngate-installer-macos-arm64.pkg")
-        } else {
-            None
-        };
-        assert_eq!(installer_asset_for_current_host(), expected);
+        );
+        assert_eq!(installer_asset_for("linux", "aarch64"), None);
+        assert_eq!(installer_asset_for("macos", "x86_64"), None);
     }
 
     #[test]

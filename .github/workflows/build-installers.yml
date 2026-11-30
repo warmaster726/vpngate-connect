@@ -118,10 +118,22 @@ jobs:
           fi
           echo "Existing tag $RELEASE_VERSION matches this source commit; release assets may be replaced after validation."
 
-  windows-x64:
+  windows:
     needs: validate
-    name: Windows x64 MSI
-    runs-on: windows-2022
+    name: Windows ${{ matrix.arch }} MSI
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: windows-2022
+            rust_target: x86_64-pc-windows-msvc
+            wix_arch: x64
+          - arch: arm64
+            runner: windows-11-vs2026-arm
+            rust_target: aarch64-pc-windows-msvc
+            wix_arch: arm64
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -130,9 +142,28 @@ jobs:
         uses: actions/setup-python@v6
         with:
           python-version: '3.x'
+          architecture: ${{ matrix.arch }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.rust_target }}
+
+      - name: Verify native runner and Rust target architecture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $expectedArchitecture = '${{ matrix.arch }}'
+          $actualArchitecture = [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString().ToLowerInvariant()
+          if ($actualArchitecture -ne $expectedArchitecture) {
+            throw "Expected a native $expectedArchitecture Windows runner, got $actualArchitecture."
+          }
+          $expectedTarget = '${{ matrix.rust_target }}'
+          $rustHost = (rustc -vV | Where-Object { $_ -match '^host: ' }) -replace '^host: ', ''
+          if ($rustHost -ne $expectedTarget) {
+            throw "Expected Rust host target $expectedTarget, got $rustHost."
+          }
+          Write-Host "Native Windows $actualArchitecture runner and Rust target $rustHost verified."
 
       - name: Check Rust formatting
         shell: pwsh
@@ -154,7 +185,8 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = 'x86_64-pc-windows-msvc'
+          $target = '${{ matrix.rust_target }}'
+          $arch = '${{ matrix.arch }}'
           $desktopVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           cargo build --locked --release --package vpngate-cli --bin vpngate --target $target
           if ($LASTEXITCODE -ne 0) { throw "VPN Gate CLI build failed with exit code $LASTEXITCODE" }
@@ -184,12 +216,12 @@ jobs:
           & $clientCli --version
           if ($LASTEXITCODE -ne 0) { throw 'Client CLI --version smoke test failed.' }
 
-          $clientArchive = Join-Path $env:RUNNER_TEMP 'vpngate-client-windows-x64.tar.gz'
+          $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
           $packageArgs = @(
             '--repository-root', $PWD.Path,
             '--cli', $clientCli,
             '--gui', $clientGui,
-            '--target', 'windows-x64',
+            '--target', "windows-$arch",
             '--version', $desktopVersion,
             '--output', $clientArchive
           )
@@ -201,9 +233,10 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = 'x86_64-pc-windows-msvc'
+          $target = '${{ matrix.rust_target }}'
+          $arch = '${{ matrix.arch }}'
           $release = Join-Path $PWD "target/$target/release"
-          $stage = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64'
+          $stage = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-$arch"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
           Copy-Item -LiteralPath (Join-Path $release 'vpngate-installer.exe') -Destination $stage
           Copy-Item -LiteralPath (Join-Path $release 'vpngate-installer-gui.exe') -Destination $stage
@@ -237,7 +270,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = 'x86_64-pc-windows-msvc'
+          $target = '${{ matrix.rust_target }}'
+          $arch = '${{ matrix.arch }}'
+          $msiArch = '${{ matrix.wix_arch }}'
           $msiCa = Join-Path $PWD "target/$target/release/vpngate_installer_msi_ca.dll"
           if (-not (Test-Path -LiteralPath $msiCa)) { throw "Missing Rust MSI custom action DLL: $msiCa" }
           # WiX 7 adds a mandatory EULA acceptance; keep the MSI toolchain on WiX 6.
@@ -246,13 +281,13 @@ jobs:
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           if (-not (Test-Path -LiteralPath $wix)) { throw "Missing WiX executable: $wix" }
 
-          $msi = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64.msi'
+          $msi = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-$arch.msi"
           $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           $wixArgs = @(
             'build',
             'installer-packaging/windows/VpngateConnect.wxs',
             (Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'),
-            '-arch', 'x64',
+            '-arch', $msiArch,
             '-d', "ProductVersion=$productVersion",
             '-d', "MsiCaPath=$msiCa",
             '-d', 'InstallClientArguments=install|--user-only|--yes|--skip-openvpn|--skip-deps',
@@ -267,11 +302,13 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = 'x86_64-pc-windows-msvc'
-          $msi = Join-Path $env:RUNNER_TEMP 'vpngate-installer-windows-x64.msi'
+          $target = '${{ matrix.rust_target }}'
+          $arch = '${{ matrix.arch }}'
+          $msiArch = '${{ matrix.wix_arch }}'
+          $msi = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-$arch.msi"
           $msiCa = Join-Path $PWD "target/$target/release/vpngate_installer_msi_ca.dll"
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'
-          $clientArchive = Join-Path $env:RUNNER_TEMP 'vpngate-client-windows-x64.tar.gz'
+          $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           & 'installer-packaging/windows/validate-msi.ps1' `
@@ -281,16 +318,17 @@ jobs:
             -PayloadWxsPath $payloadWxs `
             -ProductVersion $productVersion `
             -ClientPackagePath $clientArchive `
-            -TempDirectory $env:RUNNER_TEMP
+            -TempDirectory $env:RUNNER_TEMP `
+            -Architecture $msiArch
 
       - name: Upload Windows MSI smoke-test diagnostics on failure
         if: failure()
         uses: actions/upload-artifact@v7
         with:
-          name: vpngate-installer-windows-msi-smoke-diagnostics
+          name: vpngate-installer-windows-${{ matrix.arch }}-msi-smoke-diagnostics
           path: |
             ${{ runner.temp }}/vpngate-installer-msi-smoke-*.log
-            ${{ runner.temp }}/vpngate-installer-windows-x64-smoke.msi
+            ${{ runner.temp }}/vpngate-installer-windows-${{ matrix.arch }}-smoke.msi
             ${{ runner.temp }}/vpngate-installer.log
           if-no-files-found: ignore
           retention-days: 14
@@ -298,8 +336,8 @@ jobs:
       - name: Upload Windows MSI without an outer artifact ZIP
         uses: actions/upload-artifact@v7
         with:
-          name: vpngate-installer-windows-x64-msi
-          path: ${{ runner.temp }}/vpngate-installer-windows-x64.msi
+          name: vpngate-installer-windows-${{ matrix.arch }}-msi
+          path: ${{ runner.temp }}/vpngate-installer-windows-${{ matrix.arch }}.msi
           archive: false
           if-no-files-found: error
           retention-days: 14
@@ -307,10 +345,10 @@ jobs:
       - name: Upload Windows release assets
         uses: actions/upload-artifact@v7
         with:
-          name: vpngate-release-windows-x64
+          name: vpngate-release-windows-${{ matrix.arch }}
           path: |
-            ${{ runner.temp }}/vpngate-installer-windows-x64.msi
-            ${{ runner.temp }}/vpngate-client-windows-x64.tar.gz
+            ${{ runner.temp }}/vpngate-installer-windows-${{ matrix.arch }}.msi
+            ${{ runner.temp }}/vpngate-client-windows-${{ matrix.arch }}.tar.gz
           if-no-files-found: error
           retention-days: 14
 
@@ -469,8 +507,6 @@ jobs:
         include:
           - runner: macos-26
             arch: arm64
-          - runner: macos-15-intel
-            arch: x64
     steps:
       - name: Check out source
         uses: actions/checkout@v7
@@ -488,10 +524,11 @@ jobs:
         shell: bash
         run: |
           actual="$(uname -m)"
-          case "${{ matrix.arch }}:$actual" in
-            arm64:arm64|x64:x86_64) echo "Native runner architecture verified: $actual" ;;
-            *) echo "Expected ${{ matrix.arch }}, got $actual" >&2; exit 1 ;;
-          esac
+          if [[ "$actual" != arm64 ]]; then
+            echo "Expected a native Apple Silicon runner, got $actual" >&2
+            exit 1
+          fi
+          echo "Native Apple Silicon runner architecture verified: $actual"
 
       - name: Build macOS client archive, package, and live install test
         shell: bash
@@ -499,10 +536,10 @@ jobs:
           set -euo pipefail
           desktop_version="$(tr -d '\r\n' < assets/desktop-version.txt)"
           target="$(rustc -vV | sed -n 's/^host: //p')"
-          case "${{ matrix.arch }}:$target" in
-            arm64:aarch64-apple-darwin|x64:x86_64-apple-darwin) ;;
-            *) echo "Unexpected Rust target for ${{ matrix.arch }} runner: $target" >&2; exit 1 ;;
-          esac
+          if [[ "$target" != aarch64-apple-darwin ]]; then
+            echo "Unexpected Rust target for Apple Silicon runner: $target" >&2
+            exit 1
+          fi
           cargo build --locked --release --package vpngate-cli --bin vpngate --target "$target"
           cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml \
             --bin vpngate-gui --target "$target"
@@ -515,10 +552,11 @@ jobs:
           "$client_cli" --version
           "$binary" --help
           binary_archs="$(lipo -archs "$binary")"
-          case "${{ matrix.arch }}:$binary_archs" in
-            arm64:*arm64*|x64:*x86_64*) echo "Installer architecture verified: $binary_archs" ;;
-            *) echo "Unexpected installer architecture: $binary_archs" >&2; exit 1 ;;
-          esac
+          if [[ "$binary_archs" != arm64 ]]; then
+            echo "Expected an arm64-only installer, got: $binary_archs" >&2
+            exit 1
+          fi
+          echo "Installer architecture verified: $binary_archs"
 
           client_archive="$RUNNER_TEMP/vpngate-client-macos-${{ matrix.arch }}.tar.gz"
           python3 installer-packaging/package_client.py \
@@ -682,7 +720,7 @@ jobs:
 
   publish-release:
     if: ${{ !inputs.dry_run }}
-    needs: [validate, windows-x64, linux-x64, macos]
+    needs: [validate, windows, linux-x64, macos]
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
     permissions:
@@ -718,10 +756,10 @@ jobs:
           expected_assets=(
             vpngate-installer-windows-x64.msi
             vpngate-client-windows-x64.tar.gz
+            vpngate-installer-windows-arm64.msi
+            vpngate-client-windows-arm64.tar.gz
             vpngate-installer-linux-x64.run
             vpngate-client-linux-x64.tar.gz
-            vpngate-installer-macos-x64.pkg
-            vpngate-client-macos-x64.tar.gz
             vpngate-installer-macos-arm64.pkg
             vpngate-client-macos-arm64.tar.gz
           )

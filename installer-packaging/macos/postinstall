@@ -14,19 +14,18 @@ if [ ! -x "$HELPER" ]; then
   exit 1
 fi
 
-# Do not run an x86_64 helper under Rosetta on Apple Silicon or an ARM64 helper
-# on Intel. The package matrix ships a native installer for each architecture.
-HELPER_ARCHES=$(/usr/bin/lipo -archs "$HELPER" 2>/dev/null || true)
+# Release installers are published for Apple Silicon only. Do not attempt to run the arm64
+# helper under Rosetta on an Intel Mac.
 ARM_CAPABLE=$(/usr/sbin/sysctl -n hw.optional.arm64 2>/dev/null || printf '0')
-if [ "$ARM_CAPABLE" = "1" ]; then
-  EXPECTED_ARCH=arm64
-else
-  EXPECTED_ARCH=x86_64
+if [ "$ARM_CAPABLE" != "1" ]; then
+  echo "The published VPN Gate Connect installer supports Apple Silicon Macs only." >&2
+  exit 1
 fi
+HELPER_ARCHES=$(/usr/bin/lipo -archs "$HELPER" 2>/dev/null || true)
 case " $HELPER_ARCHES " in
-  *" $EXPECTED_ARCH "*) ;;
+  *" arm64 "*) ;;
   *)
-    echo "This package contains a $HELPER_ARCHES installer; this Mac requires $EXPECTED_ARCH. Download the matching .pkg." >&2
+    echo "This package does not contain a native arm64 installer (found: $HELPER_ARCHES)." >&2
     exit 1
     ;;
 esac

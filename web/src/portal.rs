@@ -42,7 +42,9 @@ mod tests {
         assert!(js.contains("releases/latest"));
         assert!(js.contains("vpngate-installer-linux-x64.run"));
         assert!(js.contains("vpngate-installer-windows-x64.msi"));
+        assert!(js.contains("vpngate-installer-windows-arm64.msi"));
         assert!(js.contains("vpngate-installer-macos-arm64.pkg"));
+        assert!(!js.contains("vpngate-installer-macos-x64.pkg"));
         assert!(!js.contains("actions/workflows/build-installers.yml"));
         for retired in [
             "install-vpngate.sh",

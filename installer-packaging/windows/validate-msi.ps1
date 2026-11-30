@@ -13,7 +13,10 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ClientPackagePath,
     [Parameter(Mandatory = $true)]
-    [string]$TempDirectory
+    [string]$TempDirectory,
+    [Parameter(Mandatory = $true)]
+    [ValidateSet('x64', 'arm64')]
+    [string]$Architecture
 )
 
 $ErrorActionPreference = 'Stop'
@@ -140,7 +143,7 @@ function Build-SmokeMsi {
         'build',
         $SourceWxsPath,
         $PayloadWxsPath,
-        '-arch', 'x64',
+        '-arch', $Architecture,
         '-d', "ProductVersion=$ProductVersion",
         '-d', "MsiCaPath=$MsiCaPath",
         '-d', "InstallClientArguments=$InstallArguments",
@@ -156,7 +159,7 @@ function Build-SmokeMsi {
     }
 }
 
-$smokeMsi = Join-Path $TempDirectory 'vpngate-installer-windows-x64-smoke.msi'
+$smokeMsi = Join-Path $TempDirectory "vpngate-installer-windows-$Architecture-smoke.msi"
 $installArguments = "install|--client-package|$ClientPackagePath|--user-only|--yes|--skip-openvpn|--skip-deps"
 $uninstallArguments = 'uninstall|--user-only|--yes|--skip-openvpn|--skip-deps'
 Build-SmokeMsi -OutputPath $smokeMsi `

@@ -13,8 +13,8 @@ from pathlib import Path
 
 TARGETS = {
     "windows-x64": (".exe", "windows"),
+    "windows-arm64": (".exe", "windows"),
     "linux-x64": ("", "linux"),
-    "macos-x64": ("", "macos"),
     "macos-arm64": ("", "macos"),
 }
 VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9.-]*$")

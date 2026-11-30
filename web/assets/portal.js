@@ -59,12 +59,12 @@
       detail: "From the latest GitHub Release, download vpngate-installer-linux-x64.run. Run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run; add uninstall to the command to remove the client."
     },
     windows: {
-      hint: "Windows x64 · MSI",
-      detail: "Download and run vpngate-installer-windows-x64.msi. Uninstall from Windows Settings → Apps → Installed apps."
+      hint: "Windows x64 / ARM64 · MSI",
+      detail: "Download vpngate-installer-windows-x64.msi for Intel/AMD x64 or vpngate-installer-windows-arm64.msi for Windows on ARM, then run it. Uninstall from Windows Settings → Apps → Installed apps."
     },
     macos: {
-      hint: "macOS · Intel x64 or Apple Silicon arm64 .pkg",
-      detail: "Download vpngate-installer-macos-x64.pkg for Intel or vpngate-installer-macos-arm64.pkg for Apple Silicon, then open the .pkg. The package is unsigned. To uninstall, run: sudo \"/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer\" uninstall --yes."
+      hint: "macOS Apple Silicon · ARM64 .pkg",
+      detail: "Download vpngate-installer-macos-arm64.pkg for an Apple Silicon Mac, then open it. The package is unsigned; no Intel Mac installer is published. To uninstall, run: sudo \"/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer\" uninstall --yes."
     }
   };
 
