@@ -35,21 +35,16 @@ jobs:
       - name: Check out source
         uses: actions/checkout@v7
 
-      - name: Install stable Rust and Windows cross-check target
+      - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
 
       - name: Check Rust formatting across both Cargo workspaces
         run: |
           cargo fmt --all -- --check
           cargo fmt --manifest-path crates/vpngate-gui/Cargo.toml --all -- --check
 
-      - name: Run installer, updater, and MSI custom-action tests
-        run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-installer-msi-ca -p vpngate-core -p vpngate-cli
-
-      - name: Check Windows MSI custom-action code
-        run: cargo check --locked --target x86_64-pc-windows-msvc -p vpngate-installer-msi-ca --all-targets
+      - name: Run Rust installer, updater, core, and CLI tests
+        run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
 
       - name: Validate installer authoring inputs
         env:
@@ -69,8 +64,14 @@ jobs:
           version = Path('assets/desktop-version.txt').read_text().strip()
           cargo = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
           gui = tomllib.loads(Path('crates/vpngate-gui/Cargo.toml').read_text())['package']['version']
-          if version != cargo or version != gui:
-              raise SystemExit(f'desktop/app crate versions differ: desktop={version}, workspace={cargo}, gui={gui}')
+          core_source = Path('crates/vpngate-core/src/update.rs').read_text()
+          core_match = re.search(r'pub const PRODUCT_VERSION: &str = "([^"]+)";', core_source)
+          core = core_match.group(1) if core_match else None
+          if version != cargo or version != gui or version != core:
+              raise SystemExit(
+                  f'desktop/app version metadata differ: desktop={version}, workspace={cargo}, '
+                  f'gui={gui}, core={core}'
+              )
           if requested != version:
               raise SystemExit(
                   f'workflow version {requested} must match checked-in desktop/Cargo version {version}; '
@@ -78,25 +79,26 @@ jobs:
               )
           if os.environ.get('GITHUB_REF_TYPE') == 'tag' and os.environ.get('GITHUB_REF_NAME') != requested:
               raise SystemExit(f'release tag {os.environ.get("GITHUB_REF_NAME")} must equal workflow version {requested}')
-          print(f'workflow version, desktop version, app manifests, and release ref verified: {requested}')
+          print(f'workflow version, desktop/Cargo manifests, core product version, and release ref verified: {requested}')
           PY
           python3 - <<'PY'
           import xml.etree.ElementTree as ET
           root = ET.parse('installer-packaging/windows/VpngateConnect.wxs').getroot()
           wix = '{http://wixtoolset.org/schemas/v4/wxs}'
-          progress = root.findall(f'.//{wix}ProgressText')
-          actions = {item.get('Action') for item in progress}
-          if not {'InstallClient', 'UninstallClient'}.issubset(actions):
-              raise SystemExit('WiX source is missing install/uninstall progress text.')
-          for item in progress:
-              if (item.text or '').strip():
-                  raise SystemExit('WiX v4 ProgressText must use the Message attribute, not inner text.')
-              if not item.get('Message') or not item.get('Template'):
-                  raise SystemExit('WiX ProgressText requires Message and Template attributes.')
-          print('WiX source XML and ProgressText authoring validated')
+          package = root.find(f'{wix}Package')
+          if package is None or package.get('Name') != 'VPN Gate Connect':
+              raise SystemExit('WiX package must install the VPN Gate Connect Desktop app.')
+          shortcut = root.find(f'.//{wix}Shortcut[@Id="DesktopGuiShortcut"]')
+          if shortcut is None or shortcut.get('Target') != '[#GuiExecutable]':
+              raise SystemExit('WiX Start Menu shortcut must launch the prebuilt Desktop GUI.')
+          feature = root.find(f'.//{wix}Feature[@Id="MainFeature"]')
+          if feature is None or feature.find(f'{wix}ComponentGroupRef[@Id="DesktopPayloadComponents"]') is None:
+              raise SystemExit('WiX MainFeature must include the direct Desktop payload.')
+          if root.find(f'.//{wix}CustomAction') is not None:
+              raise SystemExit('WiX must not install a separate helper or run download custom actions.')
+          print('WiX source XML, direct Desktop payload, and GUI shortcut validated')
           PY
           bash -n installer-packaging/linux/create-run-installer.sh
-          sh -n installer-packaging/macos/postinstall
 
       - name: Keep existing version tags immutable
         if: ${{ !inputs.dry_run }}
@@ -170,18 +172,14 @@ jobs:
         run: |
           cargo fmt --package vpngate-installer -- --check
           if ($LASTEXITCODE -ne 0) { throw 'Installer formatting check failed.' }
-          cargo fmt --package vpngate-installer-msi-ca -- --check
-          if ($LASTEXITCODE -ne 0) { throw 'MSI custom action formatting check failed.' }
 
       - name: Run installer tests
         shell: pwsh
         run: |
           cargo test --locked -p vpngate-installer
           if ($LASTEXITCODE -ne 0) { throw 'Installer tests failed.' }
-          cargo test --locked -p vpngate-installer-msi-ca
-          if ($LASTEXITCODE -ne 0) { throw 'MSI custom action tests failed.' }
 
-      - name: Build Windows client archive and installer helper
+      - name: Build Windows client binaries and standalone archive
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -193,28 +191,16 @@ jobs:
           cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml `
             --bin vpngate-gui --target $target
           if ($LASTEXITCODE -ne 0) { throw "VPN Gate GUI build failed with exit code $LASTEXITCODE" }
-          cargo build --locked --release --package vpngate-installer --bin vpngate-installer --target $target
-          if ($LASTEXITCODE -ne 0) { throw "Installer CLI build failed with exit code $LASTEXITCODE" }
-          cargo build --locked --release --package vpngate-installer --bin vpngate-installer-gui `
-            --features gui-subsystem --target $target
-          if ($LASTEXITCODE -ne 0) { throw "Installer GUI build failed with exit code $LASTEXITCODE" }
-          cargo build --locked --release --package vpngate-installer-msi-ca --target $target
-          if ($LASTEXITCODE -ne 0) { throw "MSI custom action DLL build failed with exit code $LASTEXITCODE" }
 
           $release = Join-Path $PWD "target/$target/release"
           $clientRelease = Join-Path $PWD "crates/vpngate-gui/target/$target/release"
-          $cli = Join-Path $release 'vpngate-installer.exe'
-          $gui = Join-Path $release 'vpngate-installer-gui.exe'
-          $msiCa = Join-Path $release 'vpngate_installer_msi_ca.dll'
           $clientCli = Join-Path $release 'vpngate.exe'
           $clientGui = Join-Path $clientRelease 'vpngate-gui.exe'
-          foreach ($binary in @($cli, $gui, $msiCa, $clientCli, $clientGui)) {
-            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing client/installer build output: $binary" }
+          foreach ($binary in @($clientCli, $clientGui)) {
+            if (-not (Test-Path -LiteralPath $binary -PathType Leaf)) { throw "Missing prebuilt Desktop binary: $binary" }
           }
-          & $cli --version
-          if ($LASTEXITCODE -ne 0) { throw 'Installer CLI --version smoke test failed.' }
           & $clientCli --version
-          if ($LASTEXITCODE -ne 0) { throw 'Client CLI --version smoke test failed.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Desktop CLI --version smoke test failed.' }
 
           $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
           $packageArgs = @(
@@ -226,72 +212,66 @@ jobs:
             '--output', $clientArchive
           )
           python installer-packaging/package_client.py @packageArgs
-          if ($LASTEXITCODE -ne 0) { throw 'Could not package the prebuilt Windows client binaries.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not package the standalone Windows client archive.' }
           if (-not (Test-Path -LiteralPath $clientArchive -PathType Leaf)) { throw "Client archive was not created: $clientArchive" }
 
-      - name: Stage installer-only MSI payload
+      - name: Stage direct Desktop payload for the MSI
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           $target = '${{ matrix.rust_target }}'
           $arch = '${{ matrix.arch }}'
           $release = Join-Path $PWD "target/$target/release"
-          $stage = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-$arch"
+          $clientRelease = Join-Path $PWD "crates/vpngate-gui/target/$target/release"
+          $stage = Join-Path $env:RUNNER_TEMP "vpngate-desktop-windows-$arch"
           New-Item -ItemType Directory -Path $stage -Force | Out-Null
-          Copy-Item -LiteralPath (Join-Path $release 'vpngate-installer.exe') -Destination $stage
-          Copy-Item -LiteralPath (Join-Path $release 'vpngate-installer-gui.exe') -Destination $stage
-          Copy-Item -LiteralPath 'assets/vpngate.ico' -Destination $stage
+          Copy-Item -LiteralPath (Join-Path $release 'vpngate.exe') -Destination $stage
+          Copy-Item -LiteralPath (Join-Path $clientRelease 'vpngate-gui.exe') -Destination $stage
           Copy-Item -LiteralPath 'LICENSE' -Destination $stage
-          @'
-          VPN Gate Connect Rust installer
+          $desktopVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
+          @"
+          VPN Gate Connect Desktop $desktopVersion
 
-          This MSI installs the Rust installer CLI and GUI only. The installer downloads the
-          version-matched prebuilt VPN Gate client archive from GitHub Releases. No source checkout,
-          Rust toolchain, or local client compilation is needed on the target PC.
+          This MSI installs the prebuilt GUI and its companion CLI directly for the current user.
+          The VPN Gate Connect Start Menu shortcut launches the GUI. No separate installer app,
+          client-archive download, source checkout, or local compilation is required.
+          "@ | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
 
-          CLI log: %TEMP%\vpngate-installer.log
-          '@ | Set-Content -LiteralPath (Join-Path $stage 'README.txt') -Encoding utf8
-
-          $forbidden = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
-            $_.Name -match '^(vpngate|vpngate-gui)\.exe$'
+          $installerBinaries = Get-ChildItem -LiteralPath $stage -Recurse -File | Where-Object {
+            $_.Name -match '^vpngate-installer(-gui)?\.exe$'
           }
-          if ($forbidden) { throw "Refusing to package compiled VPN Gate client binaries: $($forbidden.FullName -join ', ')" }
+          if ($installerBinaries) { throw "Refusing to package a separate installer app: $($installerBinaries.FullName -join ', ')" }
 
-          $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'
+          $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-desktop-payload.wxs'
           python installer-packaging/windows/generate-payload-wxs.py `
             --payload-dir $stage --output $payloadWxs
-          if ($LASTEXITCODE -ne 0) { throw 'Could not generate WiX installer payload authoring.' }
+          if ($LASTEXITCODE -ne 0) { throw 'Could not generate WiX Desktop payload authoring.' }
           $payloadText = Get-Content -LiteralPath $payloadWxs -Raw
-          if ($payloadText -match '(?im)[\\/]vpngate(-gui)?\.exe(["\\])') {
-            throw 'Generated MSI authoring unexpectedly references a compiled client binary.'
+          if ($payloadText -notmatch 'vpngate\.exe' -or $payloadText -notmatch 'vpngate-gui\.exe') {
+            throw 'Generated MSI authoring must include both the prebuilt Desktop CLI and GUI.'
           }
 
       - name: Build Windows MSI
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = '${{ matrix.rust_target }}'
-          $arch = '${{ matrix.arch }}'
           $msiArch = '${{ matrix.wix_arch }}'
-          $msiCa = Join-Path $PWD "target/$target/release/vpngate_installer_msi_ca.dll"
-          if (-not (Test-Path -LiteralPath $msiCa)) { throw "Missing Rust MSI custom action DLL: $msiCa" }
           # WiX 7 adds a mandatory EULA acceptance; keep the MSI toolchain on WiX 6.
           dotnet tool install --global wix --version '6.*'
           if ($LASTEXITCODE -ne 0) { throw 'Could not install the latest WiX 6.x Toolset.' }
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           if (-not (Test-Path -LiteralPath $wix)) { throw "Missing WiX executable: $wix" }
 
-          $msi = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-$arch.msi"
+          $msi = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-${{ matrix.arch }}.msi"
           $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
+          $productIconPath = (Resolve-Path -LiteralPath 'assets/vpngate.ico').Path
           $wixArgs = @(
             'build',
             'installer-packaging/windows/VpngateConnect.wxs',
-            (Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'),
+            (Join-Path $env:RUNNER_TEMP 'vpngate-desktop-payload.wxs'),
             '-arch', $msiArch,
             '-d', "ProductVersion=$productVersion",
-            '-d', "MsiCaPath=$msiCa",
-            '-d', 'InstallClientArguments=install|--user-only|--yes|--skip-openvpn|--skip-deps',
-            '-d', 'UninstallClientArguments=uninstall|--user-only|--yes|--skip-openvpn|--skip-deps',
+            '-d', "ProductIconPath=$productIconPath",
             '-o', $msi
           )
           & $wix @wixArgs
@@ -302,22 +282,19 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $target = '${{ matrix.rust_target }}'
           $arch = '${{ matrix.arch }}'
           $msiArch = '${{ matrix.wix_arch }}'
           $msi = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-$arch.msi"
-          $msiCa = Join-Path $PWD "target/$target/release/vpngate_installer_msi_ca.dll"
-          $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-installer-payload.wxs'
-          $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
+          $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-desktop-payload.wxs'
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
+          $productIconPath = (Resolve-Path -LiteralPath 'assets/vpngate.ico').Path
           & 'installer-packaging/windows/validate-msi.ps1' `
             -InstallerMsi $msi `
             -WixPath $wix `
-            -MsiCaPath $msiCa `
             -PayloadWxsPath $payloadWxs `
             -ProductVersion $productVersion `
-            -ClientPackagePath $clientArchive `
+            -ProductIconPath $productIconPath `
             -TempDirectory $env:RUNNER_TEMP `
             -Architecture $msiArch
 
@@ -327,9 +304,8 @@ jobs:
         with:
           name: vpngate-installer-windows-${{ matrix.arch }}-msi-smoke-diagnostics
           path: |
-            ${{ runner.temp }}/vpngate-installer-msi-smoke-*.log
+            ${{ runner.temp }}/vpngate-desktop-msi-smoke-*.log
             ${{ runner.temp }}/vpngate-installer-windows-${{ matrix.arch }}-smoke.msi
-            ${{ runner.temp }}/vpngate-installer.log
           if-no-files-found: ignore
           retention-days: 14
 
@@ -382,14 +358,13 @@ jobs:
           CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer
           CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path crates/vpngate-gui/Cargo.toml
 
-      - name: Build Linux client archive and installer
+      - name: Build Linux client binaries and standalone archive
         shell: bash
         run: |
           set -euo pipefail
           version="$(tr -d '\r\n' < assets/desktop-version.txt)"
           cargo build --locked --release --package vpngate-cli --bin vpngate
           cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml --bin vpngate-gui
-          cargo build --locked --release --package vpngate-installer --bin vpngate-installer
           target/release/vpngate --version
           python3 installer-packaging/package_client.py \
             --repository-root "$GITHUB_WORKSPACE" \
@@ -399,28 +374,32 @@ jobs:
             --version "$version" \
             --output "$RUNNER_TEMP/vpngate-client-linux-x64.tar.gz"
 
-      - name: Build Linux AppDir and self-extracting installer
+      - name: Build Linux Desktop AppDir and self-extracting installer
         shell: bash
         run: |
           set -euo pipefail
-          appdir="$RUNNER_TEMP/vpngate-installer-linux-x64.AppDir"
+          appdir="$RUNNER_TEMP/vpngate-connect-linux-x64.AppDir"
           mkdir -p "$appdir/usr/bin" \
             "$appdir/usr/share/applications" \
             "$appdir/usr/share/icons/hicolor/512x512/apps" \
-            "$appdir/usr/share/licenses/vpngate-installer"
-          install -m 0755 target/release/vpngate-installer "$appdir/usr/bin/vpngate-installer"
+            "$appdir/usr/share/licenses/vpngate-connect"
+          install -m 0755 target/release/vpngate "$appdir/usr/bin/vpngate"
+          install -m 0755 crates/vpngate-gui/target/release/vpngate-gui "$appdir/usr/bin/vpngate-gui"
           install -m 0644 assets/vpngate-512.png \
-            "$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-installer.png"
-          install -m 0644 LICENSE "$appdir/usr/share/licenses/vpngate-installer/LICENSE"
-          cat > "$appdir/usr/share/applications/vpngate-installer.desktop" <<'EOF'
+            "$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png"
+          install -m 0644 LICENSE "$appdir/usr/share/licenses/vpngate-connect/LICENSE"
+          cat > "$appdir/usr/share/applications/vpngate-connect.desktop" <<'EOF'
           [Desktop Entry]
           Type=Application
-          Name=VPN Gate Connect Installer
-          Exec=vpngate-installer
-          Icon=vpngate-installer
+          Name=VPN Gate Connect
+          Comment=Connect with VPN Gate relays
+          Exec=vpngate-gui
+          Icon=vpngate-connect
           Categories=Network;Utility;
           Terminal=false
+          StartupNotify=true
           EOF
+          desktop-file-validate "$appdir/usr/share/applications/vpngate-connect.desktop"
 
           curl --fail --location --retry 3 \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
@@ -429,9 +408,10 @@ jobs:
           export APPIMAGE_EXTRACT_AND_RUN=1
           deploy_args=(
             --appdir "$appdir"
-            --executable "$appdir/usr/bin/vpngate-installer"
-            --desktop-file "$appdir/usr/share/applications/vpngate-installer.desktop"
-            --icon-file "$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-installer.png"
+            --executable "$appdir/usr/bin/vpngate-gui"
+            --executable "$appdir/usr/bin/vpngate"
+            --desktop-file "$appdir/usr/share/applications/vpngate-connect.desktop"
+            --icon-file "$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png"
           )
           # Several eframe/winit backends load these libraries with dlopen(), so
           # they are absent from DT_NEEDED and must be added explicitly.
@@ -442,7 +422,7 @@ jobs:
             libEGL.so.1 libGL.so.1 libfontconfig.so.1 libfreetype.so.6; do
             library="$(/sbin/ldconfig -p | awk -v name="$soname" '$1 == name { print $NF; exit }')"
             if [[ -z "$library" ]]; then
-              echo "::error::Required installer GUI runtime library not found: $soname"
+              echo "::error::Required Desktop GUI runtime library not found: $soname"
               exit 1
             fi
             deploy_args+=(--library "$library")
@@ -450,9 +430,11 @@ jobs:
           "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage" "${deploy_args[@]}"
 
           test -x "$appdir/AppRun"
-          "$appdir/AppRun" --help
-          if find "$appdir" -type f \( -name vpngate -o -name vpngate-gui \) -print -quit | grep -q .; then
-            echo '::error::Installer AppDir unexpectedly contains a compiled client binary.'
+          test -x "$appdir/usr/bin/vpngate"
+          test -x "$appdir/usr/bin/vpngate-gui"
+          "$appdir/usr/bin/vpngate" --version
+          if find "$appdir" -type f \( -name vpngate-installer -o -name vpngate-installer-gui \) -print -quit | grep -q .; then
+            echo '::error::Desktop AppDir unexpectedly contains a separate installer application.'
             exit 1
           fi
 
@@ -461,22 +443,29 @@ jobs:
           test -x "$installer"
           "$installer" --help
 
-          smoke_prefix="$RUNNER_TEMP/vpngate-client-smoke-prefix"
-          client_archive="$RUNNER_TEMP/vpngate-client-linux-x64.tar.gz"
-          "$installer" install --client-package "$client_archive" \
-            --prefix "$smoke_prefix" --user-only --skip-deps --skip-openvpn --yes \
+          smoke_home="$RUNNER_TEMP/vpngate-linux-smoke-home"
+          smoke_prefix="$smoke_home/.local/opt/vpngate-connect"
+          mkdir -p "$smoke_home"
+          HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" \
+            "$installer" --install-dir "$smoke_prefix" \
             > "$RUNNER_TEMP/linux-run-install.log" 2>&1
-          test -x "$smoke_prefix/bin/vpngate"
-          test -x "$smoke_prefix/bin/vpngate-gui"
-          "$installer" verify --prefix "$smoke_prefix" --user-only --skip-deps \
-            > "$RUNNER_TEMP/linux-run-verify.log" 2>&1
-          grep -q 'All manifest-owned files match' "$RUNNER_TEMP/linux-run-verify.log"
-          "$installer" uninstall --prefix "$smoke_prefix" --user-only --skip-deps --yes \
+          test -x "$smoke_prefix/AppRun"
+          test -x "$smoke_prefix/usr/bin/vpngate"
+          test -x "$smoke_prefix/usr/bin/vpngate-gui"
+          "$smoke_prefix/usr/bin/vpngate" --version
+          desktop_file="$smoke_home/.local/share/applications/vpngate-connect.desktop"
+          test -f "$desktop_file"
+          grep -Fq "Exec=\"$smoke_prefix/AppRun\"" "$desktop_file"
+          grep -Fq "Icon=$smoke_prefix/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png" "$desktop_file"
+          HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" \
+            "$installer" --install-dir "$smoke_prefix" \
+            > "$RUNNER_TEMP/linux-run-upgrade.log" 2>&1
+          HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" \
+            "$installer" --uninstall --install-dir "$smoke_prefix" \
             > "$RUNNER_TEMP/linux-run-uninstall.log" 2>&1
-          test ! -e "$smoke_prefix/bin/vpngate"
-          test ! -e "$smoke_prefix/bin/vpngate-gui"
-          test ! -e "$smoke_prefix/share/vpngate/installer-manifest.json"
-          cat "$RUNNER_TEMP/linux-run-install.log" "$RUNNER_TEMP/linux-run-verify.log" "$RUNNER_TEMP/linux-run-uninstall.log"
+          test ! -e "$smoke_prefix"
+          test ! -e "$desktop_file"
+          cat "$RUNNER_TEMP/linux-run-install.log" "$RUNNER_TEMP/linux-run-upgrade.log" "$RUNNER_TEMP/linux-run-uninstall.log"
 
       - name: Upload Linux .run without an outer artifact ZIP
         uses: actions/upload-artifact@v7
@@ -530,7 +519,7 @@ jobs:
           fi
           echo "Native Apple Silicon runner architecture verified: $actual"
 
-      - name: Build macOS client archive, package, and live install test
+      - name: Build macOS Desktop package and optional archive, then smoke-install
         shell: bash
         run: |
           set -euo pipefail
@@ -543,20 +532,18 @@ jobs:
           cargo build --locked --release --package vpngate-cli --bin vpngate --target "$target"
           cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml \
             --bin vpngate-gui --target "$target"
-          cargo build --locked --release --package vpngate-installer \
-            --bin vpngate-installer --target "$target"
           client_cli="target/$target/release/vpngate"
           client_gui="crates/vpngate-gui/target/$target/release/vpngate-gui"
-          binary="target/$target/release/vpngate-installer"
-          test -x "$client_cli" && test -x "$client_gui" && test -x "$binary"
+          test -x "$client_cli" && test -x "$client_gui"
           "$client_cli" --version
-          "$binary" --help
-          binary_archs="$(lipo -archs "$binary")"
-          if [[ "$binary_archs" != arm64 ]]; then
-            echo "Expected an arm64-only installer, got: $binary_archs" >&2
-            exit 1
-          fi
-          echo "Installer architecture verified: $binary_archs"
+          for binary in "$client_cli" "$client_gui"; do
+            binary_archs="$(lipo -archs "$binary")"
+            if [[ "$binary_archs" != arm64 ]]; then
+              echo "Expected an arm64-only Desktop binary, got: $binary ($binary_archs)" >&2
+              exit 1
+            fi
+            echo "Desktop binary architecture verified: $binary_archs ($binary)"
+          done
 
           client_archive="$RUNNER_TEMP/vpngate-client-macos-${{ matrix.arch }}.tar.gz"
           python3 installer-packaging/package_client.py \
@@ -567,124 +554,109 @@ jobs:
             --version "$desktop_version" \
             --output "$client_archive"
 
-          stage="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}.pkgroot"
-          app="$stage/Applications/VPN Gate Connect Installer.app"
+          stage="$RUNNER_TEMP/vpngate-connect-macos-${{ matrix.arch }}.pkgroot"
+          app="$stage/Applications/VPN Gate Connect.app"
           contents="$app/Contents"
           mkdir -p "$contents/MacOS" "$contents/Resources"
-          install -m 0755 "$binary" "$contents/MacOS/vpngate-installer"
+          install -m 0755 "$client_cli" "$contents/MacOS/vpngate"
+          install -m 0755 "$client_gui" "$contents/MacOS/vpngate-gui"
           install -m 0644 LICENSE "$contents/Resources/LICENSE"
-          install -m 0644 assets/vpngate-512.png "$contents/Resources/vpngate-512.png"
+
+          iconset="$RUNNER_TEMP/vpngate-connect.iconset"
+          mkdir -p "$iconset"
+          for item in \
+            '16 icon_16x16.png' \
+            '32 icon_16x16@2x.png' \
+            '32 icon_32x32.png' \
+            '64 icon_32x32@2x.png' \
+            '128 icon_128x128.png' \
+            '256 icon_128x128@2x.png' \
+            '256 icon_256x256.png' \
+            '512 icon_256x256@2x.png' \
+            '512 icon_512x512.png'; do
+            size="${item%% *}"
+            name="${item#* }"
+            sips -z "$size" "$size" assets/vpngate-512.png --out "$iconset/$name" >/dev/null
+          done
+          iconutil -c icns "$iconset" -o "$contents/Resources/vpngate.icns"
+
           cat > "$contents/Info.plist" <<PLIST
           <?xml version="1.0" encoding="UTF-8"?>
           <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0"><dict>
-          <key>CFBundleExecutable</key><string>vpngate-installer</string>
-          <key>CFBundleIdentifier</key><string>net.vpngate.connect.installer</string>
-          <key>CFBundleName</key><string>VPN Gate Connect Installer</string>
+          <key>CFBundleExecutable</key><string>vpngate-gui</string>
+          <key>CFBundleIdentifier</key><string>net.vpngate.connect</string>
+          <key>CFBundleName</key><string>VPN Gate Connect</string>
+          <key>CFBundleDisplayName</key><string>VPN Gate Connect</string>
           <key>CFBundlePackageType</key><string>APPL</string>
+          <key>CFBundleIconFile</key><string>vpngate</string>
           <key>CFBundleShortVersionString</key><string>$desktop_version</string>
           <key>CFBundleVersion</key><string>$desktop_version</string>
           <key>LSMinimumSystemVersion</key><string>12.0</string>
+          <key>NSHighResolutionCapable</key><true/>
           </dict></plist>
           PLIST
-          cat > "$contents/Resources/README.txt" <<'EOF'
-          VPN Gate Connect Rust installer
+          printf 'APPL????' > "$contents/PkgInfo"
+          plutil -lint "$contents/Info.plist"
 
-          Launch this application to open the installer GUI. It downloads the version-matched
-          prebuilt VPN Gate client archive from GitHub Releases. No source checkout, Rust toolchain,
-          or local client compilation is needed.
-
-          For terminal maintenance, use:
-            sudo "/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer" uninstall --yes
-          EOF
-
-          scripts="$RUNNER_TEMP/vpngate-installer-macos-scripts"
-          mkdir -p "$scripts"
-          cp installer-packaging/macos/postinstall "$scripts/postinstall"
-          chmod 0755 "$scripts/postinstall"
-          /bin/sh -n "$scripts/postinstall"
+          stage_helper="$contents/MacOS/vpngate"
+          stage_gui="$contents/MacOS/vpngate-gui"
+          for binary in "$stage_helper" "$stage_gui"; do
+            binary_archs="$(lipo -archs "$binary")"
+            if [[ "$binary_archs" != arm64 ]]; then
+              echo "Expected an arm64-only Desktop app binary, got: $binary ($binary_archs)" >&2
+              exit 1
+            fi
+          done
 
           package="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}.pkg"
           pkgbuild \
             --root "$stage" \
-            --scripts "$scripts" \
-            --identifier "net.vpngate.connect.installer.${{ matrix.arch }}" \
+            --identifier "net.vpngate.connect.${{ matrix.arch }}" \
             --version "$desktop_version" \
             --install-location / \
             --ownership recommended \
             "$package"
           test -s "$package"
           pkgutil --payload-files "$package" > "$RUNNER_TEMP/macos-pkg-payload.txt"
-          grep -F 'Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer' \
+          grep -F 'Applications/VPN Gate Connect.app/Contents/MacOS/vpngate' \
             "$RUNNER_TEMP/macos-pkg-payload.txt"
-          if grep -E '(^|/)vpngate(-gui)?$' "$RUNNER_TEMP/macos-pkg-payload.txt"; then
-            echo '::error::macOS installer package unexpectedly embeds client binaries.'
+          grep -F 'Applications/VPN Gate Connect.app/Contents/MacOS/vpngate-gui' \
+            "$RUNNER_TEMP/macos-pkg-payload.txt"
+          if grep -E 'VPN Gate Connect Installer\.app|(^|/)vpngate-installer(-gui)?$' \
+            "$RUNNER_TEMP/macos-pkg-payload.txt"; then
+            echo '::error::macOS package unexpectedly contains a separate installer application.'
             exit 1
           fi
 
-          smoke_prefix="$RUNNER_TEMP/vpngate-client-smoke-${{ matrix.arch }}"
-          smoke_scripts="$RUNNER_TEMP/vpngate-installer-macos-smoke-scripts"
-          smoke_postinstall="$smoke_scripts/postinstall"
-          postinstall_log="$RUNNER_TEMP/vpngate-installer-macos-postinstall-${{ matrix.arch }}.log"
-          mkdir -p "$smoke_scripts"
-          # PackageKit may not preserve environment overrides supplied to /usr/sbin/installer.
-          # Bake the CI-only archive, prefix, and trace log into a separate smoke-package script;
-          # the production package above keeps the unmodified postinstall script.
-          python3 - "$client_archive" "$smoke_prefix" "$smoke_postinstall" "$postinstall_log" <<'PY'
-          import shlex
-          import sys
-          from pathlib import Path
-          archive, prefix, output, log_path = sys.argv[1:]
-          source = Path('installer-packaging/macos/postinstall').read_text()
-          lines = source.splitlines(keepends=True)
-          if not lines or not lines[0].startswith('#!'):
-              raise SystemExit('postinstall script is missing its shebang')
-          ci_overrides = chr(10).join((
-              f'exec >> {shlex.quote(log_path)} 2>&1',
-              'set -x',
-              f'export VPNGATE_CLIENT_PACKAGE={shlex.quote(archive)}',
-              f'export VPNGATE_CLIENT_PREFIX={shlex.quote(prefix)}',
-              'export VPNGATE_SKIP_OPENVPN=1',
-              'export VPNGATE_SKIP_DEPS=1',
-          )) + chr(10)
-          Path(output).write_text(lines[0] + ci_overrides + ''.join(lines[1:]))
-          PY
-          chmod 0755 "$smoke_postinstall"
-          /bin/sh -n "$smoke_postinstall"
-          smoke_package="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}-smoke.pkg"
-          pkgbuild \
-            --root "$stage" \
-            --scripts "$smoke_scripts" \
-            --identifier "net.vpngate.connect.installer.smoke.${{ matrix.arch }}" \
-            --version "$desktop_version" \
-            --install-location / \
-            --ownership recommended \
-            "$smoke_package"
-          test -s "$smoke_package"
-          rm -f "$postinstall_log"
-          if ! sudo /usr/sbin/installer -verboseR -dumplog -pkg "$smoke_package" -target /; then
-            if [ -f "$postinstall_log" ]; then
-              echo 'macOS postinstall trace:'
-              cat "$postinstall_log"
-            else
-              echo "macOS postinstall did not create its trace log: $postinstall_log"
-            fi
+          installed_app="/Applications/VPN Gate Connect.app"
+          old_installer_app="/Applications/VPN Gate Connect Installer.app"
+          if [[ -e "$installed_app" || -e "$old_installer_app" ]]; then
+            echo '::error::Refusing to overwrite an existing VPN Gate Connect app during the package smoke test.'
             exit 1
           fi
-          helper="/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer"
-          test -x "$helper"
-          test -x "$smoke_prefix/bin/vpngate"
-          test -x "$smoke_prefix/bin/vpngate-gui"
-          "$helper" verify --prefix "$smoke_prefix" --user-only --skip-deps \
-            > "$RUNNER_TEMP/macos-install-verify.log" 2>&1
-          grep -q 'All manifest-owned files match' "$RUNNER_TEMP/macos-install-verify.log"
-          sudo "$helper" uninstall --prefix "$smoke_prefix" --user-only --skip-deps --yes \
-            > "$RUNNER_TEMP/macos-install-uninstall.log" 2>&1
-          test ! -e "$smoke_prefix/bin/vpngate"
-          test ! -e "$smoke_prefix/bin/vpngate-gui"
-          test ! -e "$smoke_prefix/share/vpngate/installer-manifest.json"
-          sudo rm -rf -- "/Applications/VPN Gate Connect Installer.app"
-          cat "$postinstall_log" "$RUNNER_TEMP/macos-install-verify.log" "$RUNNER_TEMP/macos-install-uninstall.log"
+          cleanup_macos_app() {
+            sudo rm -rf -- "$installed_app"
+          }
+          trap cleanup_macos_app EXIT
+          sudo /usr/sbin/installer -verboseR -pkg "$package" -target / \
+            > "$RUNNER_TEMP/macos-package-install.log" 2>&1
+          test -x "$installed_app/Contents/MacOS/vpngate"
+          test -x "$installed_app/Contents/MacOS/vpngate-gui"
+          installed_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \
+            "$installed_app/Contents/Info.plist")
+          if [[ "$installed_executable" != vpngate-gui ]]; then
+            echo "::error::macOS app bundle launches $installed_executable instead of vpngate-gui."
+            exit 1
+          fi
+          "$installed_app/Contents/MacOS/vpngate" --version
+          if [[ -e "$old_installer_app" ]]; then
+            echo '::error::macOS package left a separate installer app in /Applications.'
+            exit 1
+          fi
+          cleanup_macos_app
+          trap - EXIT
+          test ! -e "$installed_app"
 
       - name: Upload macOS smoke-test diagnostics on failure
         if: failure()
@@ -692,10 +664,9 @@ jobs:
         with:
           name: vpngate-installer-macos-${{ matrix.arch }}-smoke-diagnostics
           path: |
-            ${{ runner.temp }}/vpngate-installer-macos-postinstall-${{ matrix.arch }}.log
-            ${{ runner.temp }}/macos-install-verify.log
-            ${{ runner.temp }}/macos-install-uninstall.log
-            ${{ runner.temp }}/vpngate-installer-macos-${{ matrix.arch }}-smoke.pkg
+            ${{ runner.temp }}/macos-package-install.log
+            ${{ runner.temp }}/macos-pkg-payload.txt
+            ${{ runner.temp }}/vpngate-installer-macos-${{ matrix.arch }}.pkg
           if-no-files-found: ignore
           retention-days: 14
 

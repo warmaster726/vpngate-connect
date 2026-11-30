@@ -126,7 +126,7 @@
           <div class="card-subtitle" style="margin-top:8px">
             <strong>iPhone / iPad:</strong> Safari only. Wait for <em>LIVE HANDSHAKE</em>, tap <strong>Install Apple L2TP</strong> → Allow → Settings → Profile Downloaded → Install. OpenVPN: tap <strong>Open in OpenVPN Connect</strong> (install that app first) — the profile is handed to the app, not opened as a page.<br>
             <strong>Android / OpenVPN:</strong> After handshake, tap <strong>Open in OpenVPN Connect</strong>. If the app is missing you will be offered Play Store, then share/download.<br>
-            <strong>Desktop:</strong> Choose your OS, then download the matching installer asset from the latest GitHub Release. Its installer fetches the matching prebuilt client archive; client source and a local Rust toolchain are not needed.
+            <strong>Desktop:</strong> Choose your OS, then download the matching installer asset from the latest GitHub Release. Each installer embeds the prebuilt GUI and CLI, installs the Desktop app directly, and creates or provides an app shortcut that opens the GUI. No client archive download or separate installer app is involved.
           </div>
           <div class="pill-row" id="install-os-pills" style="margin-top:8px">
             <button type="button" class="chip active" data-install-os="linux">Linux x64</button>
@@ -134,7 +134,7 @@
             <button type="button" class="chip" data-install-os="windows">Windows x64 / ARM64</button>
           </div>
           <div class="card-subtitle" id="install-os-hint" style="margin-top:8px">Linux x64 · self-extracting .run</div>
-          <div class="card-subtitle" id="install-os-info" style="margin-top:6px">From the latest GitHub Release, download vpngate-installer-linux-x64.run. Run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run; add uninstall to the command to remove the client.</div>
+          <div class="card-subtitle" id="install-os-info" style="margin-top:6px">Download vpngate-installer-linux-x64.run from the latest release, then run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run as your desktop user (not sudo). It installs the GUI and CLI and adds an app-menu shortcut; use --uninstall to remove them.</div>
           <div style="margin-top:10px">
             <a class="btn btn-sm" id="desktop-installer-link" href="https://github.com/warmaster726/vpngate-connect/releases/latest" target="_blank" rel="noopener noreferrer">Open latest GitHub Release</a>
           </div>

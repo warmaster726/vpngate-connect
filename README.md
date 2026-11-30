@@ -36,29 +36,26 @@ Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a *
 
 ### Download a platform installer
 
-Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.3`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
+Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.4`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
 
 Available installers:
 
-- **Linux x64:** `vpngate-installer-linux-x64.run` — mark the downloaded `.run` executable and launch it to open the installer GUI:
+- **Linux x64:** `vpngate-installer-linux-x64.run` — mark the downloaded `.run` executable and run it as your desktop user (do not use `sudo`):
   ```bash
   chmod +x vpngate-installer-linux-x64.run
   ./vpngate-installer-linux-x64.run
   ```
-  The GUI installs per-user. For a confirmed system-wide CLI install or uninstall, use `sudo ./vpngate-installer-linux-x64.run install --yes` or `sudo ./vpngate-installer-linux-x64.run uninstall --yes`.
-- **Windows x64:** `vpngate-installer-windows-x64.msi`; **Windows ARM64:** `vpngate-installer-windows-arm64.msi` — download and run the MSI matching the PC architecture. It installs the client per-user. The Start Menu entry **VPN Gate Connect Installer** opens the Rust installer GUI; uninstall the client and helper through **Settings → Apps → Installed apps**.
-- **macOS Apple Silicon (ARM64):** `vpngate-installer-macos-arm64.pkg` — download and open the package. The unsigned package installs the client with the system workflow and leaves **VPN Gate Connect Installer.app** in `/Applications` for later GUI maintenance. No macOS Intel (x64) installer is published. To uninstall the client from Terminal, run:
-  ```bash
-  sudo "/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer" uninstall --yes
-  ```
+  It installs the GUI and CLI per-user and creates an application-menu shortcut that launches the GUI. Use `--install-dir PATH` to choose another absolute install directory or `--uninstall` to remove the app and shortcut.
+- **Windows x64:** `vpngate-installer-windows-x64.msi`; **Windows ARM64:** `vpngate-installer-windows-arm64.msi` — download and run the MSI matching the PC architecture. The per-user Start Menu shortcut **VPN Gate Connect** launches the installed desktop GUI. Uninstall or upgrade it through **Settings → Apps → Installed apps**.
+- **macOS Apple Silicon (ARM64):** `vpngate-installer-macos-arm64.pkg` — download and open the package. It installs **VPN Gate Connect.app** directly into `/Applications`; open the app from Finder or Launchpad. Remove the app from `/Applications` to uninstall. No macOS Intel (x64) installer is published.
 
-Each installer wrapper carries the installer helper and packaging metadata. The matching `vpngate-client-<platform>.tar.gz` release asset contains the **prebuilt CLI and desktop GUI**. During installation the helper downloads that archive, validates its release version, platform, and per-file SHA-256 manifest, then installs it. Target machines do not download source, install Rust/MinGW, or compile the app. Network access is required for this versioned archive download. Installer targets are Linux x64, Windows x64 and ARM64, and macOS Apple Silicon (ARM64). macOS Intel (x64) and Linux ARM64 installer/client assets are not published. The Linux client archive is built on Ubuntu 22.04 to keep its glibc baseline lower; older Linux distributions are not guaranteed to run it.
+Each installer embeds the prebuilt `vpngate-gui` desktop app and companion `vpngate` CLI and installs them directly. **No separate installer app is left installed, and installation does not download a client archive or require network access.** A matching `vpngate-client-<platform>.tar.gz` remains available as an optional standalone release asset; it is not used by the platform installers. Target platforms are Linux x64, Windows x64 and ARM64, and macOS Apple Silicon (ARM64). macOS Intel (x64) and Linux ARM64 assets are not published. The Linux x64 binaries are built on Ubuntu 22.04 to keep the glibc baseline lower; older Linux distributions are not guaranteed to run them.
 
 ---
 
 ### Building Manually From Source (Rust / Cargo)
 
-These are optional developer instructions, not part of the end-user installer flow. Platform installers fetch prebuilt client archives and do not require a local Rust toolchain. The CLI action service uses pure-Rust TLS (`rustls`) and IKEv1 cryptography; it needs no OpenSSL headers. The native GUI is a separate eframe/egui Cargo workspace with its own lockfile. On Linux, building the GUI requires native X11/Wayland and fontconfig development libraries. A standard Rust toolchain and C linker are required for source builds.
+These are optional developer instructions, not part of the end-user installer flow. Platform installers include prebuilt GUI and CLI binaries and do not require a local Rust toolchain. The CLI action service uses pure-Rust TLS (`rustls`) and IKEv1 cryptography; it needs no OpenSSL headers. The native GUI is a separate eframe/egui Cargo workspace with its own lockfile. On Linux, building the GUI requires native X11/Wayland and fontconfig development libraries. A standard Rust toolchain and C linker are required for source builds.
 
 ```bash
 # Option A — Install directly from Git with Cargo (64-bit host with Rust installed):
@@ -84,7 +81,7 @@ cargo build --release --locked -p vpngate-cli --target x86_64-unknown-linux-gnu
 
 ## Native GUI and CLI Command Service
 
-Desktop 0.5.3 retains the 0.5.2 native-GUI workflow and progress improvements. The platform installer now downloads the version-matched prebuilt CLI/GUI archive from the GitHub Release; source downloads, Rust toolchain setup, and local client compilation are removed from target machines.
+Desktop 0.5.4 installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
 
 - **VPN Gate Connect GUI** — run `vpngate-gui` for the eframe/egui interface on Linux, Windows 11, or macOS. It supports light/dark themes, connect, relay browsing, tools, status, diagnostics, watchdog, disconnect, and desktop update actions.
 - **CLI action service** — run `vpngate --help` for the retained command/subcommand and operational flag reference. With no command, `vpngate` prints help; it does not open a terminal dashboard, GTK/VTE host, or Windows Terminal window.
@@ -93,7 +90,7 @@ Only the GUI uses the per-user OS-backed singleton lock. GUI command actions run
 
 The GUI checks for desktop updates anonymously at startup and after diagnostics. If a newer version is available, the GUI or interactive CLI offers to open the [latest GitHub Release](https://github.com/warmaster726/vpngate-connect/releases/latest); choose the installer asset matching this OS and architecture. The updater does **not** download or execute an installer automatically. Release assets are unsigned; versioned release assets remain available unless removed from GitHub. `vpngate update -y` opens the release page without a confirmation prompt. Privileged actions use Windows UAC, macOS authorization, or Linux `pkexec` where available. If a Linux system has no polkit agent, run a privileged CLI command from a terminal with `sudo` when required (for example, `sudo vpngate connect -c JP`).
 
-The Rust platform installers download the version-matched prebuilt CLI and GUI archive from the same GitHub Release; they do not download source or compile the client on the target machine. Linux installs the native GUI desktop entry; Windows creates one **VPN Gate Connect** GUI Start Menu shortcut. No GTK/VTE launcher is built or installed; the `vpngate` command remains available for CLI operations. The small platform installer wrappers remain separate release assets from the client binary archives.
+The platform packages embed the prebuilt CLI and GUI and install the Desktop app directly without downloading a client archive. Linux creates a native application-menu entry, Windows creates one **VPN Gate Connect** Start Menu shortcut, and macOS installs `VPN Gate Connect.app` in `/Applications`. Every normal app entry point launches the GUI, with `vpngate` beside it for CLI actions. No separate installer app is installed, and no GTK/VTE launcher is built. Optional standalone client archives remain separate release assets.
 
 Build manually from a local clone:
 
@@ -141,17 +138,17 @@ vpngate-connect/
 │   ├── vpngate-core/      # Pure-Rust discovery, Official Mirrors, DoH, IKEv1/XFRM & desktop tunnel engine
 │   ├── vpngate-cli/       # `vpngate` CLI command service for GUI and scripted use
 │   └── vpngate-gui/       # Native eframe/egui GUI (`vpngate-gui`, separate Cargo workspace)
-├── crates/vpngate-installer/ # Rust CLI and GUI installer; downloads and installs the versioned prebuilt client archive
-├── installer-packaging/    # Windows MSI, Linux .run, and macOS .pkg packaging recipes
+├── crates/vpngate-installer/ # Source-only Rust maintenance utility for archive-based installs; not shipped in Desktop packages
+├── installer-packaging/    # Direct Windows MSI, Linux .run, and macOS .pkg packaging recipes
 ├── .github/workflows/
-│   ├── build-installers.yml # Builds prebuilt archives and live-tests all native installers
+│   ├── build-installers.yml # Builds direct Desktop installers and optional archives, then live-tests them
 │   └── publish-release.yml  # Runs the validated matrix on a version tag, then publishes assets
 ├── assets/                 # Desktop app icon (gate mark, no VG glyph) — SVG / PNG / Windows ICO
 ├── vpngate-gui.desktop     # Native VPN Gate Connect desktop entry
 └── web/                    # Isolated Cloudflare Workers Web Profile Portal (.mobileconfig & .ovpn export)
 ```
 
-> **Isolation Note:** `web/` is a standalone Cloudflare Worker (`workers-rs` + the HTML/JS console in `web/assets/`). The Rust platform-installer downloads and validates a prebuilt `vpngate-cli`/`vpngate-gui` archive; it does not build, run, or copy `web/`. The root Cargo workspace **excludes** it.
+> **Isolation Note:** `web/` is a standalone Cloudflare Worker (`workers-rs` + the HTML/JS console in `web/assets/`). Platform packages install the prebuilt Desktop CLI/GUI directly; the source-only Rust maintenance utility does not build, run, or copy `web/`. The root Cargo workspace **excludes** it.
 ---
 
 ## Attribution & Academic Credit

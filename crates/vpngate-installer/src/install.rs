@@ -587,7 +587,7 @@ mod tests {
             "dry-run must not create the client install prefix"
         );
         let output = lines.into_inner().join("\n");
-        assert!(output.contains("Would download prebuilt client version 0.5.3 for linux-x64"));
+        assert!(output.contains("Would download prebuilt client version 0.5.4 for linux-x64"));
         assert!(output.contains("No client package was downloaded"));
         assert!(!output.contains("cargo build"));
         assert!(!output.contains("Rust toolchain"));

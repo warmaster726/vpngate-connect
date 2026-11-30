@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate WiX components for the Rust installer-only Windows MSI payload."""
+"""Generate WiX components for the direct VPN Gate Connect Desktop payload."""
 
 from __future__ import annotations
 
@@ -13,7 +13,9 @@ from pathlib import Path
 WIX_NS = "http://wixtoolset.org/schemas/v4/wxs"
 # Stable namespace for component GUIDs. Do not change after publishing an MSI.
 COMPONENT_NAMESPACE = uuid.UUID("c1d25155-2688-41b4-8f00-5171abc46c85")
-REGISTRY_KEY = r"Software\VPN Gate Connect\Installer\Components"
+REGISTRY_KEY = r"Software\VPN Gate Connect\Desktop\Components"
+REQUIRED_CLIENT_FILES = {"vpngate.exe", "vpngate-gui.exe"}
+FORBIDDEN_INSTALLER_FILES = {"vpngate-installer.exe", "vpngate-installer-gui.exe"}
 
 ET.register_namespace("", WIX_NS)
 
@@ -95,11 +97,12 @@ def add_directory_payload(
         )
         component_ids.append(component_id)
         add_registry_keypath(component, stable_id("file_", relative_file_text))
-        file_id = (
-            "InstallerExecutable"
-            if relative_file_text == "vpngate-installer.exe"
-            else stable_id("FILE", relative_file_text)
-        )
+        if relative_file_text == "vpngate.exe":
+            file_id = "CliExecutable"
+        elif relative_file_text == "vpngate-gui.exe":
+            file_id = "GuiExecutable"
+        else:
+            file_id = stable_id("FILE", relative_file_text)
         source = str(file_path.resolve()).replace("/", "\\")
         ET.SubElement(
             component,
@@ -131,18 +134,26 @@ def main() -> int:
     payload_dir = args.payload_dir.resolve(strict=True)
     if not payload_dir.is_dir():
         parser.error(f"payload directory does not exist: {payload_dir}")
-    helper = payload_dir / "vpngate-installer.exe"
-    gui = payload_dir / "vpngate-installer-gui.exe"
-    for required in (helper, gui):
-        if not required.is_file() or required.is_symlink():
-            parser.error(f"required installer executable is missing or unsafe: {required}")
 
     entries = list(payload_dir.rglob("*"))
     for path in entries:
         if path.is_symlink():
             parser.error(f"payload contains a symbolic link: {path}")
-        if path.name.casefold() in {"vpngate.exe", "vpngate-gui.exe"}:
-            parser.error(f"refusing to package a compiled VPN Gate client binary: {path}")
+        if path.name.casefold() in FORBIDDEN_INSTALLER_FILES:
+            parser.error(f"refusing to package a separate installer application: {path}")
+
+    root_files = {
+        path.name.casefold()
+        for path in payload_dir.iterdir()
+        if path.is_file() and not path.is_symlink()
+    }
+    missing = sorted(REQUIRED_CLIENT_FILES - root_files)
+    if missing:
+        parser.error(
+            "payload must include the prebuilt Desktop CLI and GUI at its root; "
+            f"missing: {', '.join(missing)}"
+        )
+
     files = [path for path in entries if path.is_file()]
     if not files:
         parser.error(f"payload directory is empty: {payload_dir}")
@@ -156,10 +167,9 @@ def main() -> int:
     add_directory_payload(directory_ref, payload_dir, Path(), component_ids)
 
     # Explicitly root the payload fragment through a ComponentGroupRef in the package's
-    # MainFeature. Component@Feature alone does not pull an otherwise-unreferenced WiX fragment
-    # into the linked MSI, which can leave File/Component tables empty at install time.
+    # MainFeature so the CLI and GUI are authored into the installed Desktop product.
     component_group = ET.SubElement(
-        fragment, wix_tag("ComponentGroup"), {"Id": "InstallerPayloadComponents"}
+        fragment, wix_tag("ComponentGroup"), {"Id": "DesktopPayloadComponents"}
     )
     for component_id in component_ids:
         ET.SubElement(
@@ -169,7 +179,7 @@ def main() -> int:
     args.output.parent.mkdir(parents=True, exist_ok=True)
     tree = ET.ElementTree(wix)
     tree.write(args.output, encoding="utf-8", xml_declaration=True)
-    print(f"Generated WiX payload authoring for {len(files)} files: {args.output}")
+    print(f"Generated WiX Desktop payload authoring for {len(files)} files: {args.output}")
     return 0
 
 

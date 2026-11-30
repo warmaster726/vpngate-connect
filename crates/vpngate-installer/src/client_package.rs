@@ -78,8 +78,9 @@ pub fn release_asset_url(version: &str, target: &str) -> Result<String> {
     ))
 }
 
-/// Resolve and unpack the client archive. A local archive override is used by CI's live install
-/// tests; normal installer packages fetch the immutable, versioned GitHub Release asset.
+/// Resolve and unpack a client archive for the source-only maintenance utility and its tests.
+/// The official platform packages stage the GUI and CLI binaries directly and do not call this
+/// archive resolver during installation.
 pub fn resolve<F>(local_archive: Option<&Path>, working_dir: &Path, report: &F) -> Result<PathBuf>
 where
     F: Fn(String) + ?Sized,
@@ -471,14 +472,14 @@ mod tests {
 
     #[test]
     fn versioned_release_assets_use_the_desktop_version_tag() {
-        assert_eq!(client_version(), "0.5.3");
+        assert_eq!(client_version(), "0.5.4");
         assert_eq!(
-            release_asset_url("0.5.3", "windows-x64").unwrap(),
-            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.3/vpngate-client-windows-x64.tar.gz"
+            release_asset_url("0.5.4", "windows-x64").unwrap(),
+            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.4/vpngate-client-windows-x64.tar.gz"
         );
         assert_eq!(
-            release_asset_url("0.5.3", "windows-arm64").unwrap(),
-            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.3/vpngate-client-windows-arm64.tar.gz"
+            release_asset_url("0.5.4", "windows-arm64").unwrap(),
+            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.4/vpngate-client-windows-arm64.tar.gz"
         );
         assert_eq!(
             release_asset_name("macos-arm64"),
@@ -488,10 +489,10 @@ mod tests {
 
     #[test]
     fn release_tags_cannot_escape_the_release_url() {
-        assert!(validate_version("0.5.3a").is_ok());
+        assert!(validate_version("0.5.4a").is_ok());
         assert!(validate_version("../main").is_err());
-        assert!(validate_version("v0.5.3").is_err());
-        assert!(release_asset_url("0.5.3", "../../main").is_err());
+        assert!(validate_version("v0.5.4").is_err());
+        assert!(release_asset_url("0.5.4", "../../main").is_err());
     }
 
     #[test]
@@ -503,7 +504,7 @@ mod tests {
         assert!(target_for("linux", "arm64").is_err());
         assert!(target_for("macos", "x64").is_err());
         assert!(target_for("freebsd", "x64").is_err());
-        assert!(release_asset_url("0.5.3", "macos-x64").is_err());
+        assert!(release_asset_url("0.5.4", "macos-x64").is_err());
         assert!(matches!(
             target_name().unwrap(),
             "windows-x64" | "windows-arm64" | "linux-x64" | "macos-arm64"

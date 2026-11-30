@@ -1,18 +1,15 @@
 #!/bin/sh
-# Build a single-file self-extracting Linux installer from a Rust installer AppDir.
+# Build a single-file self-extracting Linux installer from a VPN Gate Connect AppDir.
 set -eu
 
 usage() {
   cat <<'EOF'
 Usage: create-run-installer.sh <AppDir> <output.run>
 
-The generated .run file contains the Rust installer application and its runtime
-libraries, but no client binaries. The helper downloads the version-matched prebuilt
-client archive during installation; it does not compile the client locally. Launching
-without arguments opens the installer GUI. CLI actions can be passed directly, for example:
-
-  ./vpngate-installer-linux-x64.run install --yes
-  ./vpngate-installer-linux-x64.run uninstall --yes
+The generated .run file embeds the prebuilt VPN Gate Connect GUI and CLI. Running
+it installs both binaries into the current desktop user's account and creates a
+VPN Gate Connect application shortcut that opens the GUI. No client archive is
+downloaded and no separate installer application is left installed.
 EOF
 }
 
@@ -27,6 +24,23 @@ if [ ! -d "$appdir" ] || [ ! -x "$appdir/AppRun" ]; then
   echo "[error] AppDir must contain an executable AppRun: $appdir" >&2
   exit 1
 fi
+for binary in "$appdir/usr/bin/vpngate" "$appdir/usr/bin/vpngate-gui"; do
+  if [ ! -x "$binary" ] || [ -L "$binary" ]; then
+    echo "[error] AppDir is missing a regular executable Desktop binary: $binary" >&2
+    exit 1
+  fi
+done
+icon="$appdir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png"
+if [ ! -f "$icon" ] || [ -L "$icon" ]; then
+  echo "[error] AppDir is missing the VPN Gate Connect application icon: $icon" >&2
+  exit 1
+fi
+for helper in vpngate-installer vpngate-installer-gui; do
+  if find "$appdir" -type f -name "$helper" -print -quit | grep -q .; then
+    echo "[error] Refusing to package a separate installer application: $helper" >&2
+    exit 1
+  fi
+done
 
 output_dir=$(dirname -- "$output")
 mkdir -p "$output_dir"
@@ -46,34 +60,183 @@ tar -czf "$payload" -C "$appdir" .
 
 cat > "$temp_dir/stub" <<'STUB'
 #!/bin/sh
-# Self-extracting VPN Gate Connect installer. The compressed AppDir follows the marker.
-set -u
+# Self-extracting VPN Gate Connect Desktop installer. The compressed AppDir follows the marker.
+set -eu
 
-case "$0" in
-  /*) script_path=$0 ;;
-  */*) script_path=$(pwd -P)/$0 ;;
+usage() {
+  cat <<'EOF'
+VPN Gate Connect Desktop installer
+
+Usage:
+  vpngate-installer-linux-x64.run [--install-dir PATH] [--yes]
+  vpngate-installer-linux-x64.run --uninstall [--install-dir PATH]
+  vpngate-installer-linux-x64.run --help
+
+A normal run installs the prebuilt GUI and CLI for the current desktop user and
+creates a VPN Gate Connect application shortcut that launches the GUI. The
+installation is per-user; do not run this command with sudo. No network access
+or client-archive download is required.
+
+Default application directory: $HOME/.local/opt/vpngate-connect
+Default application menu:      $HOME/.local/share/applications
+EOF
+}
+
+fail() {
+  echo "[error] $*" >&2
+  exit 1
+}
+
+script_path=$0
+case "$script_path" in
+  /*) ;;
+  */*) script_path=$(pwd -P)/$script_path ;;
   *)
-    if [ -f "$0" ]; then
-      script_path=$(pwd -P)/$0
+    if [ -f "$script_path" ]; then
+      script_path=$(pwd -P)/$script_path
     else
-      script_path=$(command -v "$0") || { echo "[error] Could not locate this installer file." >&2; exit 1; }
+      script_path=$(command -v "$script_path") || fail "Could not locate this installer file."
     fi
     ;;
 esac
-script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || exit 1
+script_dir=$(CDPATH= cd -- "$(dirname -- "$script_path")" && pwd -P) || fail "Could not locate the installer directory."
 script_path=$script_dir/$(basename -- "$script_path")
-marker='__VPNGATE_RUN_PAYLOAD_V1__'
-payload_line=$(awk -v marker="$marker" '$0 == marker { print NR + 1; exit }' "$script_path")
-if [ -z "$payload_line" ]; then
-  echo "[error] Embedded installer payload marker is missing." >&2
-  exit 1
+
+mode=install
+install_dir_override=
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    install)
+      mode=install
+      ;;
+    uninstall|--uninstall)
+      mode=uninstall
+      ;;
+    --install-dir)
+      [ "$#" -ge 2 ] || fail "--install-dir requires a path."
+      case "$2" in
+        -*|'') fail "--install-dir requires an absolute path." ;;
+      esac
+      install_dir_override=$2
+      shift
+      ;;
+    --yes)
+      # The direct per-user install is non-interactive and has no privileged actions.
+      ;;
+    --help|-h)
+      usage
+      exit 0
+      ;;
+    *)
+      fail "Unknown option: $1 (use --help for usage)."
+      ;;
+  esac
+  shift
+done
+
+home=${HOME:-}
+case "$home" in
+  /*) ;;
+  *) fail "HOME must be an absolute path for a per-user install." ;;
+esac
+newline='
+'
+case "$home" in
+  *"$newline"*) fail "HOME must not contain a newline." ;;
+esac
+if [ "$(id -u)" -eq 0 ]; then
+  fail "Run the .run file as the desktop user without sudo; it installs into that user's home directory."
 fi
 
-temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/vpngate-connect-installer.XXXXXX") || {
-  echo "[error] Could not create temporary extraction storage." >&2
-  exit 1
+if [ -n "$install_dir_override" ]; then
+  install_dir=$install_dir_override
+else
+  install_dir=$home/.local/opt/vpngate-connect
+fi
+case "$install_dir" in
+  /*) ;;
+  *) fail "Install directory must be an absolute path: $install_dir" ;;
+esac
+while [ "$install_dir" != "/" ] && [ "${install_dir%/}" != "$install_dir" ]; do
+  install_dir=${install_dir%/}
+done
+case "$install_dir" in
+  /|"$home") fail "Refusing to use the filesystem root or home directory as the install directory." ;;
+esac
+case "/$install_dir/" in
+  *"/../"*|*"/./"*) fail "Install directory must not contain '.' or '..' path components." ;;
+esac
+case "$install_dir" in
+  *"$newline"*) fail "Install directory must not contain a newline." ;;
+esac
+
+if [ -n "${XDG_DATA_HOME:-}" ] && [ "${XDG_DATA_HOME#/}" != "$XDG_DATA_HOME" ]; then
+  data_home=$XDG_DATA_HOME
+else
+  data_home=$home/.local/share
+fi
+desktop_dir=$data_home/applications
+desktop_file=$desktop_dir/vpngate-connect.desktop
+install_marker='VPN Gate Connect Desktop installation marker v1'
+desktop_marker='# VPNGATE_CONNECT_MANAGED_DESKTOP=1'
+
+has_install_marker() {
+  [ -f "$install_dir/.vpngate-connect-install" ] \
+    && [ "$(cat "$install_dir/.vpngate-connect-install")" = "$install_marker" ]
 }
+
+if [ "$mode" = uninstall ]; then
+  if [ -L "$install_dir" ] || [ ! -d "$install_dir" ]; then
+    fail "VPN Gate Connect is not installed at $install_dir."
+  fi
+  has_install_marker || fail "Refusing to remove an unrecognized directory: $install_dir"
+  rm -rf -- "$install_dir"
+  if [ -L "$desktop_file" ]; then
+    echo "[warn] Left a symbolic-link application shortcut untouched: $desktop_file" >&2
+  elif [ -f "$desktop_file" ] && grep -Fqx "$desktop_marker" "$desktop_file"; then
+    rm -f -- "$desktop_file"
+  elif [ -e "$desktop_file" ]; then
+    echo "[warn] Left an application shortcut not owned by this installer untouched: $desktop_file" >&2
+  fi
+  if command -v update-desktop-database >/dev/null 2>&1; then
+    update-desktop-database "$desktop_dir" >/dev/null 2>&1 || true
+  fi
+  echo "[ok] VPN Gate Connect Desktop has been removed from $install_dir."
+  exit 0
+fi
+
+if [ -L "$install_dir" ]; then
+  fail "Refusing to install through a symbolic link: $install_dir"
+fi
+if [ -e "$install_dir" ]; then
+  [ -d "$install_dir" ] || fail "Install path exists and is not a directory: $install_dir"
+  has_install_marker || fail "Refusing to overwrite a directory not owned by this installer: $install_dir"
+fi
+if [ -L "$desktop_file" ]; then
+  fail "Refusing to overwrite a symbolic-link application shortcut: $desktop_file"
+elif [ -e "$desktop_file" ] && ! grep -Fqx "$desktop_marker" "$desktop_file"; then
+  fail "Refusing to overwrite an application shortcut not owned by this installer: $desktop_file"
+fi
+
+marker='__VPNGATE_RUN_PAYLOAD_V2__'
+payload_line=$(awk -v marker="$marker" '$0 == marker { print NR + 1; exit }' "$script_path")
+[ -n "$payload_line" ] || fail "Embedded Desktop payload marker is missing."
+
+temp_dir=$(mktemp -d "${TMPDIR:-/tmp}/vpngate-connect-installer.XXXXXX") \
+  || fail "Could not create temporary extraction storage."
+stage=
+backup=
+desktop_tmp=
 cleanup() {
+  if [ -n "$stage" ] && [ -d "$stage" ]; then
+    rm -rf -- "$stage"
+  fi
+  if [ -n "$backup" ] && [ -d "$backup" ] && [ ! -e "$install_dir" ]; then
+    mv -- "$backup" "$install_dir" || true
+  fi
+  if [ -n "$desktop_tmp" ] && [ -e "$desktop_tmp" ]; then
+    rm -f -- "$desktop_tmp"
+  fi
   rm -rf -- "$temp_dir"
 }
 trap cleanup EXIT
@@ -82,36 +245,82 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 
 if ! tail -n "+$payload_line" "$script_path" | tar -xz -C "$temp_dir"; then
-  echo "[error] Could not extract the embedded installer runtime." >&2
-  exit 1
+  fail "Could not extract the embedded Desktop payload."
 fi
-if [ ! -x "$temp_dir/AppRun" ]; then
-  echo "[error] The embedded installer runtime is incomplete." >&2
-  exit 1
+for required in "$temp_dir/AppRun" "$temp_dir/usr/bin/vpngate" "$temp_dir/usr/bin/vpngate-gui"; do
+  [ -x "$required" ] || fail "The embedded Desktop payload is incomplete: $required"
+done
+icon="$temp_dir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png"
+[ -f "$icon" ] && [ ! -L "$icon" ] || fail "The embedded Desktop icon is missing: $icon"
+for helper in vpngate-installer vpngate-installer-gui; do
+  if find "$temp_dir" -type f -name "$helper" -print -quit | grep -q .; then
+    fail "The embedded payload unexpectedly contains a separate installer application: $helper"
+  fi
+done
+
+install_parent=$(dirname -- "$install_dir")
+mkdir -p -- "$install_parent" "$desktop_dir"
+stage=$(mktemp -d "$install_parent/.vpngate-connect-stage.XXXXXX") \
+  || fail "Could not create a staging directory beside $install_dir."
+cp -a "$temp_dir/." "$stage/"
+printf '%s\n' "$install_marker" > "$stage/.vpngate-connect-install"
+chmod 0644 "$stage/.vpngate-connect-install"
+chmod 0755 "$stage"
+
+if [ -e "$install_dir" ]; then
+  backup="$install_dir.backup.$$"
+  [ ! -e "$backup" ] && [ ! -L "$backup" ] || fail "Upgrade backup path already exists: $backup"
+  mv -- "$install_dir" "$backup"
+  if mv -- "$stage" "$install_dir"; then
+    stage=
+    rm -rf -- "$backup"
+    backup=
+  else
+    mv -- "$backup" "$install_dir" || true
+    backup=
+    fail "Could not replace the existing VPN Gate Connect installation."
+  fi
+else
+  mv -- "$stage" "$install_dir" || fail "Could not move the Desktop app into $install_dir."
+  stage=
 fi
 
-if [ "$#" -eq 0 ]; then
-  set --
-else
-  case "$1" in
-    install|uninstall|verify|--uninstall|-u|--remove|-uninstall|--help|-h|--version)
-      ;;
-    *)
-      set -- install "$@"
-      ;;
-  esac
+escape_exec_path() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/%/%%/g'
+}
+escape_entry_value() {
+  printf '%s' "$1" | sed -e 's/\\/\\\\/g'
+}
+exec_path=$(escape_exec_path "$install_dir/AppRun")
+icon_path=$(escape_entry_value "$install_dir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png")
+desktop_tmp=$(mktemp "$desktop_dir/.vpngate-connect.desktop.XXXXXX") \
+  || fail "Could not create the VPN Gate Connect application shortcut."
+cat > "$desktop_tmp" <<EOF
+$desktop_marker
+[Desktop Entry]
+Type=Application
+Name=VPN Gate Connect
+Comment=Connect with VPN Gate relays
+Exec="$exec_path"
+Icon=$icon_path
+Terminal=false
+Categories=Network;Utility;
+StartupNotify=true
+EOF
+chmod 0644 "$desktop_tmp"
+mv -f -- "$desktop_tmp" "$desktop_file"
+desktop_tmp=
+
+if command -v update-desktop-database >/dev/null 2>&1; then
+  update-desktop-database "$desktop_dir" >/dev/null 2>&1 || true
 fi
 
-if "$temp_dir/AppRun" "$@"; then
-  status=0
-else
-  status=$?
-  echo "[error] VPN Gate Connect installer failed with exit code $status." >&2
-fi
-exit "$status"
+echo "[ok] VPN Gate Connect Desktop is installed at $install_dir."
+echo "[ok] The VPN Gate Connect application shortcut launches the GUI."
+exit 0
 STUB
 
-marker='__VPNGATE_RUN_PAYLOAD_V1__'
+marker='__VPNGATE_RUN_PAYLOAD_V2__'
 {
   cat "$temp_dir/stub"
   printf '%s\n' "$marker"
@@ -125,4 +334,4 @@ if ! "$output" --help >/dev/null; then
   exit 1
 fi
 
-printf '[ok] Created single-file Linux installer: %s\n' "$output"
+printf '[ok] Created direct-install Linux Desktop package: %s\n' "$output"

@@ -37,7 +37,8 @@ mod tests {
         assert!(html.contains("id=\"desktop-installer-link\""));
         assert!(html.contains("data-install-os=\"macos\""));
         assert!(html.contains("releases/latest"));
-        assert!(html.contains("prebuilt client archive"));
+        assert!(html.contains("installs the Desktop app directly"));
+        assert!(html.contains("No client archive download or separate installer app"));
         assert!(!html.contains("14 days"));
         assert!(js.contains("releases/latest"));
         assert!(js.contains("vpngate-installer-linux-x64.run"));

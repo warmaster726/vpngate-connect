@@ -56,15 +56,15 @@
   var INSTALLER_INFO = {
     linux: {
       hint: "Linux x64 · self-extracting .run",
-      detail: "From the latest GitHub Release, download vpngate-installer-linux-x64.run. Run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run; add uninstall to the command to remove the client."
+      detail: "Download vpngate-installer-linux-x64.run from the latest release, then run chmod +x vpngate-installer-linux-x64.run && ./vpngate-installer-linux-x64.run as your desktop user (not sudo). It installs the GUI and CLI and adds an app-menu shortcut; use --uninstall to remove them."
     },
     windows: {
       hint: "Windows x64 / ARM64 · MSI",
-      detail: "Download vpngate-installer-windows-x64.msi for Intel/AMD x64 or vpngate-installer-windows-arm64.msi for Windows on ARM, then run it. Uninstall from Windows Settings → Apps → Installed apps."
+      detail: "Download vpngate-installer-windows-x64.msi for Intel/AMD x64 or vpngate-installer-windows-arm64.msi for Windows on ARM, then run it. The MSI installs the Desktop GUI and CLI directly; its VPN Gate Connect Start Menu shortcut opens the GUI. Uninstall from Windows Settings → Apps → Installed apps."
     },
     macos: {
       hint: "macOS Apple Silicon · ARM64 .pkg",
-      detail: "Download vpngate-installer-macos-arm64.pkg for an Apple Silicon Mac, then open it. The package is unsigned; no Intel Mac installer is published. To uninstall, run: sudo \"/Applications/VPN Gate Connect Installer.app/Contents/MacOS/vpngate-installer\" uninstall --yes."
+      detail: "Download vpngate-installer-macos-arm64.pkg for an Apple Silicon Mac, then open it. It installs VPN Gate Connect.app directly into /Applications; open the app from Finder or Launchpad. The package is unsigned and no Intel Mac installer is published. Remove the app from /Applications to uninstall."
     }
   };
 

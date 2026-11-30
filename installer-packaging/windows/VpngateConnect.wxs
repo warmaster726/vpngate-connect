@@ -1,49 +1,43 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="VPN Gate Connect Installer"
+  <Package Name="VPN Gate Connect"
            Manufacturer="VPN Gate Connect"
            Version="$(var.ProductVersion)"
            UpgradeCode="c1d25155-2688-41b4-8f00-5171abc46c85"
            Scope="perUser"
            InstallerVersion="500">
-    <SummaryInformation Description="VPN Gate Connect per-user Rust installer" Manufacturer="VPN Gate Connect" />
-    <MajorUpgrade DowngradeErrorMessage="A newer VPN Gate Connect installer is already installed."
+    <SummaryInformation Description="VPN Gate Connect per-user desktop application" Manufacturer="VPN Gate Connect" />
+    <MajorUpgrade DowngradeErrorMessage="A newer VPN Gate Connect version is already installed."
                   Schedule="afterInstallInitialize" />
     <MediaTemplate EmbedCab="yes" />
 
     <StandardDirectory Id="LocalAppDataFolder">
-      <Directory Id="INSTALLFOLDER" Name="VPN Gate Connect">
-        <Directory Id="INSTALLDIR" Name="Installer" />
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLDIR" Name="VPN Gate Connect" />
       </Directory>
     </StandardDirectory>
     <StandardDirectory Id="ProgramMenuFolder">
-      <Directory Id="InstallerProgramMenuFolder" Name="VPN Gate Connect Installer" />
+      <Directory Id="ProductProgramMenuFolder" Name="VPN Gate Connect" />
     </StandardDirectory>
 
-    <Feature Id="MainFeature" Title="VPN Gate Connect Installer" Level="1">
-      <ComponentRef Id="InstallerShortcutComponent" />
-      <ComponentGroupRef Id="InstallerPayloadComponents" />
+    <Icon Id="VpnGateConnectIcon" SourceFile="$(var.ProductIconPath)" />
+
+    <Feature Id="MainFeature" Title="VPN Gate Connect" Level="1">
+      <ComponentRef Id="DesktopShortcutComponent" />
+      <ComponentGroupRef Id="DesktopPayloadComponents" />
     </Feature>
 
-    <UI>
-      <ProgressText Action="InstallClient"
-                    Message="Installing VPN Gate Connect client"
-                    Template="[1]" />
-      <ProgressText Action="UninstallClient"
-                    Message="Removing VPN Gate Connect client"
-                    Template="[1]" />
-    </UI>
-
-    <Component Id="InstallerShortcutComponent"
-               Directory="InstallerProgramMenuFolder"
+    <Component Id="DesktopShortcutComponent"
+               Directory="ProductProgramMenuFolder"
                Guid="273a6eaa-9ae9-5771-bfab-8e516cd6274a">
-      <Shortcut Id="InstallerGuiShortcut"
-                Name="VPN Gate Connect Installer"
-                Target="[INSTALLDIR]vpngate-installer-gui.exe"
-                WorkingDirectory="INSTALLDIR" />
-      <RemoveFolder Id="RemoveInstallerProgramMenuFolder" On="uninstall" />
+      <Shortcut Id="DesktopGuiShortcut"
+                Name="VPN Gate Connect"
+                Target="[#GuiExecutable]"
+                WorkingDirectory="INSTALLDIR"
+                Icon="VpnGateConnectIcon" />
+      <RemoveFolder Id="RemoveProductProgramMenuFolder" On="uninstall" />
       <RegistryValue Root="HKCU"
-                     Key="Software\VPN Gate Connect\Installer\Shortcuts"
+                     Key="Software\VPN Gate Connect\Desktop\Shortcuts"
                      Name="GUI"
                      Type="integer"
                      Value="1"
@@ -51,46 +45,9 @@
     </Component>
 
     <!--
-      The generated fragment contains only the Rust installer CLI and GUI, its license, and
-      documentation. The installer downloads the version-matched prebuilt VPN Gate client package
-      from GitHub Releases; no client source is compiled on the target machine.
+      The payload contains the prebuilt VPN Gate Connect CLI and GUI. The MSI installs both
+      directly and creates a shortcut to the GUI; it does not install a separate helper app
+      or download a client archive.
     -->
-    <Binary Id="InstallerActionBinary" SourceFile="$(var.MsiCaPath)" />
-    <CustomAction Id="ReserveClientProgress"
-                  BinaryRef="InstallerActionBinary"
-                  DllEntry="ReserveClientProgress"
-                  Execute="immediate"
-                  Return="check" />
-    <CustomAction Id="InstallClient"
-                  BinaryRef="InstallerActionBinary"
-                  DllEntry="InstallClient"
-                  Execute="deferred"
-                  Impersonate="yes"
-                  Return="check" />
-    <CustomAction Id="UninstallClient"
-                  BinaryRef="InstallerActionBinary"
-                  DllEntry="UninstallClient"
-                  Execute="deferred"
-                  Impersonate="yes"
-                  Return="check" />
-
-    <!-- Deferred custom actions receive their EXE path and arguments as CustomActionData. -->
-    <SetProperty Id="InstallClient"
-                 Value="[INSTALLDIR]vpngate-installer.exe|$(var.InstallClientArguments)"
-                 Before="InstallClient"
-                 Sequence="execute" />
-    <SetProperty Id="UninstallClient"
-                 Value="[INSTALLDIR]vpngate-installer.exe|$(var.UninstallClientArguments)"
-                 Before="UninstallClient"
-                 Sequence="execute" />
-
-    <InstallExecuteSequence>
-      <!-- Reserve ticks during script generation for the deferred client actions. -->
-      <Custom Action="ReserveClientProgress"
-              After="InstallInitialize"
-              Condition="NOT Installed OR (REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE)" />
-      <Custom Action="InstallClient" After="InstallFiles" Condition="NOT Installed" />
-      <Custom Action="UninstallClient" Before="RemoveFiles" Condition="REMOVE~=&quot;ALL&quot; AND NOT UPGRADINGPRODUCTCODE" />
-    </InstallExecuteSequence>
   </Package>
 </Wix>
