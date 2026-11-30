@@ -100,26 +100,6 @@ jobs:
           PY
           bash -n installer-packaging/linux/create-run-installer.sh
 
-      - name: Keep existing version tags immutable
-        if: ${{ !inputs.dry_run }}
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
-        shell: bash
-        run: |
-          set -euo pipefail
-          tag_refs="$(git ls-remote --tags origin "refs/tags/${RELEASE_VERSION}" "refs/tags/${RELEASE_VERSION}^{}")"
-          if [[ -z "$tag_refs" ]]; then
-            echo "No existing $RELEASE_VERSION tag; it will be created only after every live validation passes."
-            exit 0
-          fi
-          git fetch --force --no-tags origin "refs/tags/${RELEASE_VERSION}:refs/tags/${RELEASE_VERSION}"
-          tag_commit="$(git rev-parse "${RELEASE_VERSION}^{commit}")"
-          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-            echo "::error::Tag $RELEASE_VERSION already points to $tag_commit, not this run's $GITHUB_SHA. Existing tags will not be moved. Run from the tagged commit to replace its release assets, or bump the version for new code."
-            exit 1
-          fi
-          echo "Existing tag $RELEASE_VERSION matches this source commit; release assets may be replaced after validation."
-
   windows:
     needs: validate
     name: Windows ${{ matrix.arch }} MSI
@@ -759,11 +739,14 @@ jobs:
     needs: [validate, windows, linux-x64, macos]
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
+    concurrency:
+      group: vpngate-release-${{ inputs.version }}
+      cancel-in-progress: false
     permissions:
       contents: write
       actions: read
     steps:
-      - name: Check out source for tag verification
+      - name: Check out validated source for release publishing
         uses: actions/checkout@v7
 
       - name: Download the tested release packages
@@ -773,7 +756,7 @@ jobs:
           path: release-assets
           merge-multiple: true
 
-      - name: Create release or overwrite its assets without moving the tag
+      - name: Move version tag to validated source and publish release
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_VERSION: ${{ inputs.version }}
@@ -781,7 +764,6 @@ jobs:
         run: |
           set -euo pipefail
           tag="$RELEASE_VERSION"
-          tag_refs="$(git ls-remote --tags origin "refs/tags/${tag}" "refs/tags/${tag}^{}")"
           shopt -s nullglob
           assets=(release-assets/*)
           if [[ "${#assets[@]}" -ne 8 ]]; then
@@ -805,22 +787,25 @@ jobs:
               exit 1
             fi
           done
+          # Only after every platform validation and asset check succeeds, make
+          # the version tag identify the exact source used to build these assets.
+          echo "Force-updating release tag $tag to validated source $GITHUB_SHA."
+          git tag --force "$tag" "$GITHUB_SHA"
+          git push --force origin "refs/tags/$tag:refs/tags/$tag"
+          git fetch --force --no-tags origin "refs/tags/$tag:refs/tags/$tag"
+          tag_commit="$(git rev-parse "${tag}^{commit}")"
+          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
+            echo "::error::Tag $tag points to $tag_commit after update, expected $GITHUB_SHA."
+            exit 1
+          fi
+
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
-            if [[ -z "$tag_refs" ]]; then
-              echo "Release $tag exists but its Git tag is missing; restoring the tag at the validated source commit."
-              gh api --method POST "repos/$GITHUB_REPOSITORY/git/refs" \
-                -f "ref=refs/tags/$tag" -f "sha=$GITHUB_SHA" >/dev/null
-            fi
             gh release upload "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" --clobber
-            echo "Replaced the release assets for $tag without moving its Git tag."
-          elif [[ -n "$tag_refs" ]]; then
-            gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
-              --title "VPN Gate Connect $tag" \
-              --generate-notes \
-              --verify-tag
+            echo "Replaced the release assets for $tag and moved its tag to $GITHUB_SHA."
           else
             gh release create "$tag" "${assets[@]}" --repo "$GITHUB_REPOSITORY" \
               --title "VPN Gate Connect $tag" \
               --generate-notes \
-              --target "$GITHUB_SHA"
+              --verify-tag
+            echo "Created release $tag and moved its tag to $GITHUB_SHA."
           fi

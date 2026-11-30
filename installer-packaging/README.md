@@ -35,7 +35,7 @@ The checked-in version in `assets/desktop-version.txt` is the single source for 
 
 These checks validate payload delivery and install/uninstall behavior, not a live VPN connection or launching the GUI on the hosted runner's display server.
 
-The `publish-release.yml` tag trigger calls the same reusable build/test workflow. The manual workflow defaults `dry_run` to `false`; when `dry_run: true`, it builds, validates, and uploads artifacts only, without creating or changing a tag or GitHub Release. With publishing enabled, the final job runs only after every platform gate passes. It creates a release or replaces its assets, but never moves or deletes an existing Git tag. Eight release files are expected: an installer and an optional standalone client archive for each target.
+The `publish-release.yml` tag trigger calls the same reusable build/test workflow. The manual workflow defaults `dry_run` to `false`; when `dry_run: true`, it builds, validates, and uploads artifacts only, without creating or changing a tag or GitHub Release. With publishing enabled, the final job runs only after every platform gate passes, then force-updates the version tag to the exact validated source commit before creating or replacing release assets. Publishing jobs for the same version are serialized. Eight release files are expected: an installer and an optional standalone client archive for each target.
 
 ## Local packaging helpers
 
