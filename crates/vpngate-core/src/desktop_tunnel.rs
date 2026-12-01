@@ -2972,3 +2972,37 @@ mod console_free_spawn_tests {
         assert_eq!(String::from_utf8_lossy(&output.stdout), "detached-probe");
     }
 }
+
+#[cfg(test)]
+mod console_free_regression_tests {
+    /// Every program launch in this module must go through a console-free helper; a raw
+    /// `Command::new` would let Windows allocate a command-line window for the desktop app.
+    ///
+    /// The only raw constructors allowed are the two inside `quiet_cmd` /
+    /// `quiet_detached_cmd` themselves. `tokio::process` launches set `creation_flags` inline.
+    #[test]
+    fn process_launches_use_console_free_helpers() {
+        // Built at runtime so this test never matches its own source text.
+        let needle = format!("{}{}", "Command::", "new(");
+        let tokio_needle = format!("tokio::process::{needle}");
+        let source = include_str!("desktop_tunnel.rs");
+        let raw: Vec<&str> = source
+            .lines()
+            .map(str::trim)
+            .filter(|line| line.contains(&needle))
+            .filter(|line| !line.contains(&tokio_needle))
+            .filter(|line| !line.starts_with("//"))
+            .collect();
+        assert_eq!(
+            raw.len(),
+            2,
+            "unexpected raw process spawns (use quiet_cmd/quiet_detached_cmd): {raw:?}"
+        );
+        for line in raw {
+            assert!(
+                line.starts_with("let mut cmd = ") && line.ends_with("program);"),
+                "unexpected raw process spawn: {line}"
+            );
+        }
+    }
+}
