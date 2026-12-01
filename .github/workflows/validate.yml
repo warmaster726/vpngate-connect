@@ -34,13 +34,29 @@ jobs:
       - name: Check Rust formatting across both Cargo workspaces
         run: |
           status=0
+          : > "$RUNNER_TEMP/rustfmt.diff"
           for workspace in "." "crates/vpngate-gui"; do
-            if ! cargo fmt --manifest-path "$workspace/Cargo.toml" --all -- --check; then
+            label="$(printf '%s' "$workspace" | tr '/.' '__')"
+            log="$RUNNER_TEMP/rustfmt-$label.log"
+            if ! cargo fmt --manifest-path "$workspace/Cargo.toml" --all -- --check > "$log" 2>&1; then
               status=1
-              echo "::error title=Rust formatting::$workspace needs 'cargo fmt --all' (see the diff above)."
+              cat "$log"
+              printf '### %s\n\n```diff\n' "$workspace" >> "$RUNNER_TEMP/rustfmt.diff"
+              cat "$log" >> "$RUNNER_TEMP/rustfmt.diff"
+              printf '```\n\n' >> "$RUNNER_TEMP/rustfmt.diff"
+              echo "::error title=Rust formatting::$workspace needs 'cargo fmt --all'; the rustfmt-diff artifact has the exact patch."
             fi
           done
           exit "$status"
+
+      - name: Upload the rustfmt diff when formatting fails
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rustfmt-diff
+          path: ${{ runner.temp }}/rustfmt.diff
+          if-no-files-found: ignore
+          retention-days: 3
 
       - name: Run Rust installer, updater, core, and CLI tests
         run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
