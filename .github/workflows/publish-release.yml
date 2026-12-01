@@ -1,20 +1,31 @@
 name: Publish tested desktop release
 
+# Production-only entry point. A run starts only for a bare release tag (`X.Y.Z`) pointing at
+# an existing commit, and the build/test workflow re-checks that the tag sits on production
+# history before it builds or publishes anything.
 on:
   push:
     tags:
-      - '[0-9]*'
+      - '[0-9]+.[0-9]+.[0-9]+'
 
 permissions:
   contents: write
   actions: read
 
+concurrency:
+  group: vpngate-release-${{ github.ref_name }}
+  cancel-in-progress: false
+
 jobs:
   build-test-and-publish:
     name: Build, live-test, then publish
+    if: ${{ github.ref_type == 'tag' }}
     uses: ./.github/workflows/build-installers.yml
     with:
       version: ${{ github.ref_name }}
+      # Forwarded so the reusable workflow verifies the release tag against the production
+      # branch instead of trusting whichever ref triggered the run.
+      requested_ref: ${{ github.ref }}
       dry_run: false
     permissions:
       contents: write

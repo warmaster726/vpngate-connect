@@ -12,6 +12,13 @@ on:
         required: false
         default: false
         type: boolean
+      # Optional so existing callers keep working; when omitted the guard inspects the ref
+      # that triggered the run instead. Either way, only production refs are accepted.
+      requested_ref:
+        description: Branch or tag to build from. Must be the production branch or a release tag on it.
+        required: false
+        default: ''
+        type: string
   workflow_dispatch:
     inputs:
       version:
@@ -23,17 +30,117 @@ on:
         required: false
         default: false
         type: boolean
+      source_ref:
+        description: Branch or tag to build from. Must be the production branch or a release tag on it; defaults to the selected ref.
+        required: false
+        default: ''
+        type: string
 
 permissions:
   contents: read
 
+# Package builds are a production-only activity. `production-guard` refuses every other ref,
+# and every job below checks out exactly the ref that guard approved.
+env:
+  # Single source of truth for the branch allowed to build and publish packages.
+  VPNGATE_PRODUCTION_REF: refs/heads/main
+
+concurrency:
+  group: vpngate-installers-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
+  production-guard:
+    name: Require the production branch
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      checkout_ref: ${{ steps.guard.outputs.checkout_ref }}
+    steps:
+      - name: Check out history for the production check
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Refuse package builds from non-production branches
+        id: guard
+        shell: bash
+        env:
+          REQUESTED_REF: ${{ inputs.requested_ref || inputs.source_ref }}
+          TRIGGER_REF: ${{ github.ref }}
+        run: |
+          set -euo pipefail
+          production_ref="$VPNGATE_PRODUCTION_REF"
+          production_branch="${production_ref#refs/heads/}"
+
+          refuse() {
+            printf '::error title=Production branch required::%s\n' "$1"
+            {
+              echo '## Package builds are limited to the production branch'
+              echo
+              echo "$1"
+              echo
+              echo "- Allowed: \`$production_ref\` and release tags that sit on its history."
+              echo "- Release workflow: merge into \`$production_branch\`, then push the version tag."
+              echo "- Manual build: **Actions → Validate and build platform installers → Run workflow**,"
+              echo "  choose \`$production_branch\`, and use the version checked in on that branch."
+              echo '- Non-production branches are validation-only; they must not produce or publish packages.'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 1
+          }
+
+          requested="$(printf '%s' "${REQUESTED_REF:-}" | tr -d '[:space:]')"
+          if [[ -z "$requested" ]]; then
+            requested="$TRIGGER_REF"
+          fi
+          case "$requested" in
+            refs/heads/*|refs/tags/*) ref="$requested" ;;
+            *) ref="refs/heads/$requested" ;;
+          esac
+
+          if [[ "$ref" == "$production_ref" ]]; then
+            if [[ "$TRIGGER_REF" != "$production_ref" ]]; then
+              echo "::error title=Select the production branch::Manual builds must run from $production_ref, not $TRIGGER_REF. Re-run the workflow with $production_branch selected."
+              exit 1
+            fi
+            echo "Building packages from the production branch ($ref)."
+          elif [[ "$ref" == refs/tags/* ]]; then
+            release_tag="${ref#refs/tags/}"
+            if ! [[ "$release_tag" =~ ^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+              refuse "Only bare release tags (X.Y.Z) can build packages; got $ref."
+            fi
+            # A tag build must be the tag's own run. Otherwise a non-production branch could
+            # dispatch the workflow against an existing tag and publish from there.
+            if [[ "$TRIGGER_REF" != "$ref" ]]; then
+              refuse "Release tag builds must be triggered by the tag itself (got $TRIGGER_REF for $ref)."
+            fi
+            # And the tag itself only counts as production when it sits on production history,
+            # which keeps feature-branch tags from shipping prerelease code as a release.
+            if ! git rev-parse --verify --quiet 'refs/remotes/origin/'"$production_branch" >/dev/null; then
+              if ! git fetch --no-tags origin "+${production_ref}:refs/remotes/origin/${production_branch}"; then
+                refuse "Could not read $production_ref to verify tag $ref; refusing to build."
+              fi
+            fi
+            if ! git merge-base --is-ancestor HEAD "refs/remotes/origin/${production_branch}"; then
+              refuse "Release tag $ref is not on $production_ref history."
+            fi
+            echo "Building packages from release tag $ref on production history."
+          else
+            refuse "Installer builds are not available for $ref."
+          fi
+
+          printf 'checkout_ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+
   validate:
+    needs: production-guard
     name: Preflight Rust and installer authoring
     runs-on: ubuntu-24.04
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.production-guard.outputs.checkout_ref }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -119,6 +226,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.production-guard.outputs.checkout_ref }}
 
       - name: Set up Python for WiX payload authoring
         uses: actions/setup-python@v6
@@ -316,6 +425,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.production-guard.outputs.checkout_ref }}
 
       - name: Install native Rust GUI build dependencies
         run: |
@@ -546,6 +657,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.production-guard.outputs.checkout_ref }}
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -737,8 +850,10 @@ jobs:
           retention-days: 14
 
   publish-release:
-    if: ${{ !inputs.dry_run }}
-    needs: [validate, windows, linux-x64, macos]
+    # Publishing is production-only: the guard approved a production ref, and every platform
+    # gate passed. Non-production runs never reach this job.
+    if: ${{ !inputs.dry_run && needs.production-guard.result == 'success' }}
+    needs: [production-guard, validate, windows, linux-x64, macos]
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
     concurrency:
@@ -750,6 +865,8 @@ jobs:
     steps:
       - name: Check out validated source for release publishing
         uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.production-guard.outputs.checkout_ref }}
 
       - name: Download the tested release packages
         uses: actions/download-artifact@v7
