@@ -36,7 +36,10 @@ const NFT_COMMENT_TAG: &str = "vpngate-l2tp";
 #[cfg(windows)]
 pub const WIN_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 #[cfg(windows)]
-pub const WIN_DETACHED_FLAGS: u32 = 0x0000_0008 | 0x0000_0200 | 0x0800_0000;
+pub const WIN_CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+#[cfg(windows)]
+pub const WIN_DETACHED_FLAGS: u32 =
+    0x0000_0008 | WIN_CREATE_NEW_PROCESS_GROUP | WIN_CREATE_NO_WINDOW;
 
 #[cfg(windows)]
 mod win_ffi {
@@ -106,6 +109,8 @@ mod win_ffi {
 
     #[link(name = "kernel32")]
     unsafe extern "system" {
+        fn GetConsoleWindow() -> *mut c_void;
+        fn FreeConsole() -> i32;
         fn GetCurrentProcess() -> *mut c_void;
         fn GetNativeSystemInfo(lp_system_info: *mut SystemInfo);
         pub fn OpenProcess(
@@ -135,6 +140,21 @@ mod win_ffi {
             };
             GetNativeSystemInfo(&mut info);
             info.w_processor_architecture
+        }
+    }
+
+    /// Detaches a console that was implicitly attached to this process (for example by a
+    /// launcher, debugger or an installer that started the GUI from an existing console).
+    ///
+    /// Release GUI builds use the `windows` subsystem and own no console; calling this makes
+    /// that guarantee explicit so a terminal window can never appear behind the application.
+    pub fn detach_owned_console() {
+        // SAFETY: `GetConsoleWindow` is a pure query and `FreeConsole` is only called when the
+        // process really has an attached console window handle.
+        unsafe {
+            if !GetConsoleWindow().is_null() {
+                let _ = FreeConsole();
+            }
         }
     }
 
@@ -198,6 +218,14 @@ mod win_ffi {
     }
 }
 
+/// Release-build GUI helper: guarantees the desktop app owns no console window.
+///
+/// No-op on Linux/macOS, where a process only ever gets a terminal by inheriting one.
+pub fn detach_console_window() {
+    #[cfg(windows)]
+    win_ffi::detach_owned_console();
+}
+
 fn quiet_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
@@ -206,6 +234,71 @@ fn quiet_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
         cmd.creation_flags(WIN_CREATE_NO_WINDOW);
     }
     cmd
+}
+
+/// Same as [`quiet_cmd`], but for long-lived helpers that must never pop a console even if the
+/// desktop GUI exits immediately (POSIX) or the caller never waits on the child (Windows).
+fn quiet_detached_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    #[allow(unused_mut)]
+    let mut cmd = Command::new(program);
+    #[cfg(windows)]
+    {
+        // `DETACHED_PROCESS` (0x8) gives the child no console at all, so Windows can never
+        // allocate (and flash) one for `xl2tpd`, OpenVPN, or a ReactOS-style wrapper.
+        cmd.creation_flags(WIN_DETACHED_FLAGS);
+    }
+    cmd
+}
+
+/// Hidden variant of `std::process::Command` used by the browser helper.
+#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+fn quiet_open_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
+    let mut cmd = quiet_cmd(program);
+    cmd.stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    cmd
+}
+
+/// Launches `url` in the user's default browser without ever spawning a visible console window.
+///
+/// Windows uses `rundll32 url.dll,FileProtocolHandler` because it is a GUI-subsystem binary that
+/// hands the URL to the shell; `cmd.exe start …` (which allocated a conhost window) is avoided.
+pub fn open_url_hidden(url: &str) -> bool {
+    #[cfg(target_os = "windows")]
+    {
+        quiet_open_cmd("rundll32")
+            .args(["url.dll,FileProtocolHandler", url])
+            .spawn()
+            .is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        quiet_open_cmd("open").arg(url).spawn().is_ok()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for opener in ["xdg-open", "gio"] {
+            if which_bin(opener).is_none() {
+                continue;
+            }
+            let mut cmd = quiet_open_cmd(opener);
+            if opener == "gio" {
+                cmd.args(["open", url]);
+            } else {
+                cmd.arg(url);
+            }
+            if cmd.spawn().is_ok() {
+                return true;
+            }
+        }
+        false
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    {
+        let _ = url;
+        false
+    }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -513,7 +606,7 @@ pub fn stop_monitor_daemon(paths: &AppPaths) {
 
 pub fn get_default_gateway() -> GatewayInfo {
     if cfg!(target_os = "linux") {
-        if let Ok(out) = Command::new("ip")
+        if let Ok(out) = quiet_cmd("ip")
             .args(["-4", "route", "show", "default"])
             .output()
         {
@@ -539,7 +632,7 @@ pub fn get_default_gateway() -> GatewayInfo {
             }
         }
     } else if cfg!(target_os = "macos") {
-        if let Ok(out) = Command::new("route")
+        if let Ok(out) = quiet_cmd("route")
             .args(["-n", "get", "default"])
             .output()
         {
@@ -580,7 +673,7 @@ pub fn get_default_gateway() -> GatewayInfo {
 fn query_linux_ifaces(prefixes: &[&str]) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if cfg!(target_os = "linux")
-        && let Ok(out) = Command::new("ip")
+        && let Ok(out) = quiet_cmd("ip")
             .args(["-4", "-o", "addr", "show"])
             .output()
     {
@@ -620,7 +713,7 @@ pub fn get_ppp_interfaces() -> BTreeMap<String, String> {
 pub fn get_tun_interfaces() -> BTreeMap<String, String> {
     if cfg!(target_os = "macos") {
         let mut map = BTreeMap::new();
-        if let Ok(out) = Command::new("ifconfig").output() {
+        if let Ok(out) = quiet_cmd("ifconfig").output() {
             let mut cur_if = String::new();
             for ln in String::from_utf8_lossy(&out.stdout).lines() {
                 if !ln.starts_with('\t')
@@ -657,7 +750,7 @@ pub fn prune_stale_state_if_dead(paths: &AppPaths) {
         return;
     }
     if which_bin("nmcli").is_some()
-        && let Ok(out) = Command::new("nmcli")
+        && let Ok(out) = quiet_cmd("nmcli")
             .args(["-t", "-f", "NAME", "connection", "show", "--active"])
             .output()
         && String::from_utf8_lossy(&out.stdout)
@@ -729,7 +822,7 @@ fn manage_linux_l2tp_firewall(enable: bool) {
     if which_bin("nft").is_some() {
         let mut used_nft = false;
         for chain in ["input", "output"] {
-            let Ok(out) = Command::new("nft")
+            let Ok(out) = quiet_cmd("nft")
                 .args(["-a", "list", "chain", "inet", "filter", chain])
                 .output()
             else {
@@ -745,7 +838,7 @@ fn manage_linux_l2tp_firewall(enable: bool) {
                     && let Some((_, handle_str)) = ln.rsplit_once("# handle ")
                     && let Ok(h) = handle_str.trim().parse::<u64>()
                 {
-                    let _ = Command::new("nft")
+                    let _ = quiet_cmd("nft")
                         .args([
                             "delete",
                             "rule",
@@ -776,7 +869,7 @@ fn manage_linux_l2tp_firewall(enable: bool) {
                 for rule_expr in rules {
                     let mut args = vec!["insert", "rule", "inet", "filter", chain];
                     args.extend(rule_expr.split_whitespace());
-                    let _ = Command::new("nft")
+                    let _ = quiet_cmd("nft")
                         .args(&args)
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -866,7 +959,7 @@ fn manage_linux_l2tp_firewall(enable: bool) {
             if enable {
                 let mut chk = vec!["-C", *chain];
                 chk.extend_from_slice(spec);
-                if Command::new("iptables")
+                if quiet_cmd("iptables")
                     .args(&chk)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -876,7 +969,7 @@ fn manage_linux_l2tp_firewall(enable: bool) {
                 {
                     let mut ins = vec!["-I", *chain, "1"];
                     ins.extend_from_slice(spec);
-                    let _ = Command::new("iptables")
+                    let _ = quiet_cmd("iptables")
                         .args(&ins)
                         .stdout(Stdio::null())
                         .stderr(Stdio::null())
@@ -885,7 +978,7 @@ fn manage_linux_l2tp_firewall(enable: bool) {
             } else {
                 let mut del = vec!["-D", *chain];
                 del.extend_from_slice(spec);
-                while Command::new("iptables")
+                while quiet_cmd("iptables")
                     .args(&del)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -940,7 +1033,7 @@ pub fn probe_linux_l2tp_kernel_support() -> std::result::Result<(), String> {
         });
         if let Some(mp) = modprobe_bin {
             for m in ["xfrm_user", "esp4", "ppp_generic", "l2tp_ppp"] {
-                let _ = Command::new(&mp)
+                let _ = quiet_cmd(&mp)
                     .arg(m)
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -951,7 +1044,7 @@ pub fn probe_linux_l2tp_kernel_support() -> std::result::Result<(), String> {
 
     // Inspect `/proc/config.gz` if exposed (common on custom/WSL2/microVM kernels without loadable modules)
     if Path::new("/proc/config.gz").is_file()
-        && let Ok(out) = Command::new("gzip")
+        && let Ok(out) = quiet_cmd("gzip")
             .args(["-dc", "/proc/config.gz"])
             .output()
         && out.status.success()
@@ -977,7 +1070,7 @@ pub fn probe_linux_l2tp_kernel_support() -> std::result::Result<(), String> {
 fn collect_linux_connection_dns(dev: &str) -> Vec<String> {
     let mut out = Vec::new();
     if which_bin("resolvectl").is_some()
-        && let Ok(o) = Command::new("resolvectl").args(["dns", dev]).output()
+        && let Ok(o) = quiet_cmd("resolvectl").args(["dns", dev]).output()
     {
         out.extend(parse_resolvectl_dns_output(&String::from_utf8_lossy(
             &o.stdout,
@@ -1022,7 +1115,7 @@ fn apply_linux_tunnel_dns(
     if which_bin("resolvectl").is_some() {
         let mut args = vec!["dns".to_string(), dev.to_string()];
         args.extend(dns_servers.iter().cloned());
-        let ok_dns = Command::new("resolvectl")
+        let ok_dns = quiet_cmd("resolvectl")
             .args(&args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1085,12 +1178,12 @@ fn stop_ikev1_daemon_and_xfrm(paths: &AppPaths) {
     let _ = fs::remove_file(&paths.ikev1_pid);
 
     if cfg!(target_os = "linux") && is_root_or_admin() && which_bin("ip").is_some() {
-        let _ = Command::new("ip")
+        let _ = quiet_cmd("ip")
             .args(["xfrm", "policy", "deleteall", "priority", "1701"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
-        let _ = Command::new("ip")
+        let _ = quiet_cmd("ip")
             .args(["xfrm", "state", "deleteall", "reqid", VPNGATE_XFRM_REQID])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1209,7 +1302,7 @@ pub fn cleanup_existing_vpn_with_progress(
 
     // NetworkManager profiles on Linux
     if which_bin("nmcli").is_some()
-        && let Ok(out) = Command::new("nmcli")
+        && let Ok(out) = quiet_cmd("nmcli")
             .args(["-t", "-f", "UUID,NAME,TYPE", "connection", "show"])
             .output()
     {
@@ -1223,12 +1316,12 @@ pub fn cleanup_existing_vpn_with_progress(
                         "Removing NetworkManager VPN profile: {name}"
                     )));
                 }
-                let _ = Command::new("nmcli")
+                let _ = quiet_cmd("nmcli")
                     .args(["--wait", "5", "connection", "down", "uuid", uuid])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
-                let _ = Command::new("nmcli")
+                let _ = quiet_cmd("nmcli")
                     .args(["connection", "delete", "uuid", uuid])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1275,7 +1368,7 @@ pub fn cleanup_existing_vpn_with_progress(
             terminate_pid(pid, false);
             std::thread::sleep(Duration::from_millis(250));
         }
-        let _ = Command::new("pkill")
+        let _ = quiet_cmd("pkill")
             .args(["-9", "-x", "xl2tpd"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1290,13 +1383,13 @@ pub fn cleanup_existing_vpn_with_progress(
 
         if let Some(rt) = read_json_opt::<PinnedRouteRecord>(&paths.l2tp_route) {
             if cfg!(target_os = "linux") {
-                let _ = Command::new("ip")
+                let _ = quiet_cmd("ip")
                     .args(["-4", "route", "del", &format!("{}/32", rt.server_ip)])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
             } else if cfg!(target_os = "macos") {
-                let _ = Command::new("route")
+                let _ = quiet_cmd("route")
                     .args(["-n", "delete", "-host", &rt.server_ip])
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
@@ -1340,7 +1433,7 @@ pub async fn connect_l2tp_linux_builtin(
 
     // Stop any conflicting system-wide L2TP/IKE daemons
     for svc in ["xl2tpd.service", "strongswan.service", "ipsec.service"] {
-        let _ = Command::new("systemctl")
+        let _ = quiet_cmd("systemctl")
             .args(["stop", svc])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1362,7 +1455,7 @@ pub async fn connect_l2tp_linux_builtin(
     }
     rt_args.push("dev".to_string());
     rt_args.push(gw.dev.clone());
-    let _ = Command::new("ip")
+    let _ = quiet_cmd("ip")
         .args(&rt_args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1378,10 +1471,15 @@ pub async fn connect_l2tp_linux_builtin(
 
     let before_ppp = get_ppp_interfaces();
 
-    // Spawn built-in `vpngate _ikev1 <ip> <state_file>` subprocess
+    // Spawn built-in `vpngate _ikev1 <ip> <state_file>` subprocess.
+    // Detached + console-hidden: the daemon outlives the GUI/web front end and must never
+    // allocate a console window (which would flash and linger behind the desktop app).
     let _ = fs::remove_file(&paths.ikev1_state);
     let self_exe = env::current_exe().map_err(|e| e.to_string())?;
-    let mut ike_child = Command::new(self_exe)
+    let mut ike_child = quiet_detached_cmd(self_exe)
+        // Internal daemons are always background helpers: `--headless` keeps the CLI from
+        // touching any console API, so no window can ever appear for them.
+        .arg("--headless")
         .arg("_ikev1")
         .arg(&server.ip)
         .arg(&paths.ikev1_state)
@@ -1463,7 +1561,7 @@ pub async fn connect_l2tp_linux_builtin(
     )
     .map_err(|e| e.to_string())?;
 
-    let xl_status = Command::new(xl2tpd_bin)
+    let xl_status = quiet_detached_cmd(xl2tpd_bin)
         .arg("-c")
         .arg(&xl_conf)
         .arg("-p")
@@ -1520,7 +1618,7 @@ pub async fn connect_l2tp_linux_builtin(
     on_progress(ProgressEvent::ClearTransient);
 
     if ppp_dev.is_empty() {
-        let _ = Command::new("pkill")
+        let _ = quiet_cmd("pkill")
             .args(["-9", "-x", "xl2tpd"])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1531,7 +1629,7 @@ pub async fn connect_l2tp_linux_builtin(
 
     // Install split-default routes (0.0.0.0/1 + 128.0.0.0/1) & merge PPP DNS + Cloudflare/Google
     for cidr in ["0.0.0.0/1", "128.0.0.0/1"] {
-        let _ = Command::new("ip")
+        let _ = quiet_cmd("ip")
             .args(["-4", "route", "replace", cidr, "dev", &ppp_dev])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1680,7 +1778,7 @@ fn ensure_linux_tun_device() {
             .map(PathBuf::from)
             .find(|p| p.is_file())
     }) {
-        let _ = Command::new(mp)
+        let _ = quiet_cmd(mp)
             .arg("tun")
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1708,7 +1806,7 @@ fn pin_linux_server_host_route(paths: &AppPaths, server_ip: &str) {
     }
     rt_args.push("dev".to_string());
     rt_args.push(gw.dev.clone());
-    let _ = Command::new("ip")
+    let _ = quiet_cmd("ip")
         .args(&rt_args)
         .stdout(Stdio::null())
         .stderr(Stdio::null())
@@ -1728,7 +1826,7 @@ fn ensure_linux_openvpn_split_default(dev: &str) {
         return;
     }
     for cidr in ["0.0.0.0/1", "128.0.0.0/1"] {
-        let _ = Command::new("ip")
+        let _ = quiet_cmd("ip")
             .args(["-4", "route", "replace", cidr, "dev", dev])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1777,7 +1875,7 @@ pub async fn connect_openvpn_desktop(
     if cfg!(target_os = "linux")
         && engine == "nm"
         && which_bin("nmcli").is_some()
-        && let Ok(imp) = Command::new("nmcli")
+        && let Ok(imp) = quiet_cmd("nmcli")
             .args(["connection", "import", "type", "openvpn", "file"])
             .arg(&ovpn_path)
             .output()
@@ -1811,7 +1909,7 @@ pub async fn connect_openvpn_desktop(
         if !dns_v4.is_empty() {
             nm_args.extend(["ipv4.dns".into(), dns_v4]);
         }
-        let _ = Command::new("nmcli")
+        let _ = quiet_cmd("nmcli")
             .args(&nm_args)
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1862,7 +1960,7 @@ pub async fn connect_openvpn_desktop(
                 return Ok((dev, "nmcli-openvpn".to_string()));
             }
         }
-        let _ = Command::new("nmcli")
+        let _ = quiet_cmd("nmcli")
             .args(["connection", "delete", &profile_name])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
@@ -1874,7 +1972,9 @@ pub async fn connect_openvpn_desktop(
     let log_path = paths.cache_dir.join("openvpn.log");
     let _ = fs::remove_file(&log_path);
 
-    let mut cmd = Command::new(&ovpn_bin);
+    // OpenVPN daemonizes on POSIX and is detached on Windows; either way it must never own a
+    // console window, so the hidden launcher is used for both the `--daemon` and `spawn` paths.
+    let mut cmd = quiet_detached_cmd(&ovpn_bin);
     cmd.arg("--config")
         .arg(&ovpn_path)
         .arg("--log")
@@ -1896,10 +1996,7 @@ pub async fn connect_openvpn_desktop(
             return Err("openvpn --daemon exited with error".to_string());
         }
     } else {
-        #[cfg(windows)]
-        {
-            cmd.creation_flags(WIN_DETACHED_FLAGS);
-        }
+        // Flags were already applied by `quiet_detached_cmd`; re-applying them is a no-op.
         let child = cmd.spawn().map_err(|e| format!("openvpn spawn: {e}"))?;
         let _ = fs::write(&paths.ovpn_pid, format!("{}\n", child.id()));
     }
@@ -2111,15 +2208,13 @@ pub fn spawn_auto_reconnect_monitor(paths: &AppPaths) -> u32 {
     let Ok(self_exe) = env::current_exe() else {
         return 0;
     };
-    let mut cmd = Command::new(self_exe);
-    cmd.arg("_monitor")
+    // The watchdog outlives the GUI, so it is spawned fully detached and console-free.
+    let mut cmd = quiet_detached_cmd(self_exe);
+    cmd.arg("--headless")
+        .arg("_monitor")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    #[cfg(windows)]
-    {
-        cmd.creation_flags(WIN_DETACHED_FLAGS);
-    }
     let Ok(child) = cmd.spawn() else {
         return 0;
     };
@@ -2846,5 +2941,34 @@ mod isa_tests {
         assert!(!machine_is_aarch64("x86_64"));
         assert!(!machine_is_x86_64("i686"));
         assert!(!machine_is_aarch64("armv7l"));
+    }
+}
+
+#[cfg(all(test, unix))]
+mod console_free_spawn_tests {
+    use super::{quiet_cmd, quiet_detached_cmd};
+
+    #[test]
+    fn hidden_helper_still_captures_real_output() {
+        // Console suppression must never change what the caller can read: every `ip`, `nft`
+        // and firewall probe in the tunnel engine depends on captured stdout.
+        let mut command = quiet_cmd("/bin/sh");
+        let output = command
+            .args(["-c", "printf vpngate-probe"])
+            .output()
+            .expect("helper process should start");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "vpngate-probe");
+    }
+
+    #[test]
+    fn detached_helper_preserves_stdio_configuration() {
+        let mut command = quiet_detached_cmd("/bin/sh");
+        let output = command
+            .args(["-c", "printf detached-probe"])
+            .output()
+            .expect("detached helper should start");
+        assert!(output.status.success());
+        assert_eq!(String::from_utf8_lossy(&output.stdout), "detached-probe");
     }
 }

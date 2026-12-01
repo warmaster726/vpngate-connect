@@ -19,7 +19,7 @@ use commands::{
     cmd_mirrors, cmd_probe, cmd_refresh, cmd_reset_cooldowns, cmd_status, cmd_upgrade,
     cmd_watchdog, set_no_elevate_requested, set_skip_update_check, set_uac_already_attempted,
 };
-use term_ui::{err, init_console, print_line, set_work_progress_file};
+use term_ui::{err, init_console, init_headless_session, print_line, set_work_progress_file};
 use vpngate_core::{
     AppPaths, PRODUCT_VERSION, ProtocolFilter, SortBy, assert_supported_native_host,
     run_ikev1_daemon, run_monitor_daemon, tunnel_aid_dns_cli,
@@ -76,6 +76,7 @@ GLOBAL OPTIONS:
       --no-update-check            Skip the update check after `doctor`
       --cancel-file <PATH>         Cancel an in-progress connection when this file appears
       --progress-file <PATH>       Internal GUI progress log in the selected cache directory
+      --headless                   Never open or claim a console window (used by the desktop GUI)
   -h, --help                      Show this command reference
   -v, --version                   Show the desktop version
 
@@ -118,6 +119,9 @@ async fn dispatch() -> io::Result<i32> {
                     }
                 }
             }
+            // Already applied by `init_headless_session` above; consume so it never reaches
+            // command dispatch as a stray positional argument.
+            "--headless" => {},
             "--uac-elevated" => set_uac_already_attempted(true),
             "--no-elevate" | "--read-only" => set_no_elevate_requested(true),
             "--no-update-check" => set_skip_update_check(true),
@@ -429,6 +433,10 @@ async fn dispatch_commands(paths: &AppPaths, raw_args: &[String]) -> io::Result<
 
 #[tokio::main]
 async fn main() {
+    // The desktop GUI passes `--headless`. It must be honoured before *any* console Win32 call
+    // (including the error path below), otherwise Windows allocates a console window for this
+    // windowless child process and the GUI appears to open a command prompt.
+    init_headless_session(env::args().any(|arg| arg == "--headless"));
     let code = match dispatch().await {
         Ok(c) => c,
         Err(e) => {

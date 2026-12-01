@@ -4,6 +4,7 @@ mod gui;
 mod host;
 mod install;
 mod logger;
+pub mod process;
 mod transaction;
 
 use clap::Parser;
@@ -14,6 +15,7 @@ use std::process::ExitCode;
 pub fn run() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     if args.len() == 1 {
+        launch_gui();
         return match gui::launch() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -40,6 +42,7 @@ pub fn run() -> ExitCode {
     logger.info(format!("Log file: {}", logger.path().display()));
 
     let Some(action) = cli.action else {
+        launch_gui();
         return match gui::launch() {
             Ok(()) => ExitCode::SUCCESS,
             Err(error) => {
@@ -61,6 +64,15 @@ pub fn run() -> ExitCode {
             ExitCode::from(1)
         }
     }
+}
+
+/// Guarantees the installer GUI never keeps a console window on screen.
+///
+/// The GUI-subsystem build owns no console of its own, but a launcher, terminal or IDE can hand
+/// it one; detaching here keeps the installer window-only while the CLI actions keep their
+/// terminal output.
+fn launch_gui() {
+    process::detach_console_window();
 }
 
 fn write_stderr(text: &str) {

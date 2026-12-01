@@ -119,6 +119,9 @@ mod windows_msi {
     const ERROR_INSTALL_USEREXIT: u32 = 1602;
     const ERROR_MORE_DATA: u32 = 234;
     const IDCANCEL: i32 = 2;
+    /// `CREATE_NO_WINDOW`: the MSI custom action runs inside `msiexec.exe`, which owns no
+    /// console, so the installer CLI must be created without one or Windows allocates a
+    /// console window for it for the entire install.
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
     const INSTALLMESSAGE_INFO: u32 = 0x0400_0000;
@@ -411,12 +414,14 @@ mod windows_msi {
             ),
         );
 
-        let mut child = Command::new(&executable)
+        let mut command = Command::new(&executable);
+        command
             .args(&arguments)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
-            .creation_flags(CREATE_NO_WINDOW)
+            .creation_flags(CREATE_NO_WINDOW);
+        let mut child = command
             .spawn()
             .map_err(|error| format!("could not start {}: {error}", executable.display()))?;
         let stdout = child
@@ -572,7 +577,7 @@ mod tests {
                 480,
             ),
             (
-                "[ok] Prebuilt VPN Gate client package 0.5.5 for windows-x64 passed integrity checks.",
+                "[ok] Prebuilt VPN Gate client package 0.5.6 for windows-x64 passed integrity checks.",
                 "Client package verified. Installing files...",
                 760,
             ),

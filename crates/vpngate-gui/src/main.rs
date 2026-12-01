@@ -23,10 +23,16 @@ use vpngate_core::{
     ProtocolFilter, RemoteDesktopVersion, SortBy, UpdateCheckCache, VpnServer,
     acquire_interactive_instances, cpu_isa_label, default_repo_slug, detect_host_os_label,
     filter_by_country, filter_by_protocol, installed_desktop_version, is_root_or_admin,
-    latest_release_url, load_cached_mirrors, load_update_cache, now_unix_secs, read_json_opt,
-    record_update_declined, refresh_update_cache, should_auto_prompt, sort_servers,
+    latest_release_url, load_cached_mirrors, load_update_cache, now_unix_secs, open_url_hidden,
+    read_json_opt, record_update_declined, refresh_update_cache, should_auto_prompt, sort_servers,
     summarize_countries, tunnel_aid_dns_cli,
 };
+
+/// `CREATE_NO_WINDOW`: the GUI owns no console, so every helper it launches (`vpngate`,
+/// `pkexec`, `osascript`) must be created without one instead of letting Windows allocate
+/// and flash a console window for each call.
+#[cfg(windows)]
+const WIN_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const APP_ID: &str = "net.vpngate.connect";
 const ACTIVE_STATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
@@ -38,6 +44,10 @@ const CONNECT_ATTEMPT_TIMEOUT_SECS: u64 = 22;
 static CANCEL_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn main() -> eframe::Result {
+    // Release builds already use the `windows` subsystem; this also covers debug builds and
+    // launchers (shortcuts, installers, IDEs) that start the GUI from an existing console, so
+    // no command-line window can ever sit behind or flash alongside the desktop app.
+    vpngate_core::detach_console_window();
     if let Err(error) = vpngate_core::assert_supported_native_host() {
         eprintln!("vpngate-gui: {error}");
         std::process::exit(2);
@@ -746,8 +756,14 @@ impl GuiApp {
             self.pending_update = None;
             self.update_offer = None;
             let url = latest_release_url(&default_repo_slug());
-            ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
-            self.push_log(format!("Opening latest GitHub Release: {url}"));
+            // Use the shared console-free launcher instead of a shell/console helper so the
+            // desktop app never flashes a terminal while handing the URL to the browser.
+            if open_url_hidden(&url) {
+                self.push_log(format!("Opening latest GitHub Release: {url}"));
+            } else {
+                ctx.open_url(egui::OpenUrl::new_tab(url.clone()));
+                self.push_log(format!("Opening latest GitHub Release: {url}"));
+            }
             self.status_message =
                 "Download and run the matching installer asset manually.".to_string();
         } else if dismissed {
@@ -2497,6 +2513,9 @@ fn build_cli_command(
     requires_privilege: bool,
 ) -> Command {
     let mut cli_args = vec![
+        // `--headless` keeps the helper from opening (or claiming) a console window; the GUI
+        // already receives progress through `--progress-file` and the piped stdout/stderr.
+        "--headless".to_string(),
         "--cache-dir".to_string(),
         paths.cache_dir.display().to_string(),
     ];
@@ -2581,7 +2600,7 @@ fn run_cli_command(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     #[cfg(windows)]
-    command.creation_flags(0x0800_0000);
+    command.creation_flags(WIN_CREATE_NO_WINDOW);
 
     let mut child = match command.spawn() {
         Ok(child) => child,
@@ -2654,6 +2673,8 @@ where
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unix_identity() -> (String, String, String) {
+    // `id` only ever runs on Linux/macOS (this module is cfg'd to those targets); neither OS
+    // has console windows, so no creation flags are involved here.
     fn query(flag: &str) -> String {
         Command::new("id")
             .arg(flag)
