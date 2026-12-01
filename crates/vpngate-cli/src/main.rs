@@ -121,7 +121,7 @@ async fn dispatch() -> io::Result<i32> {
             }
             // Already applied by `init_headless_session` above; consume so it never reaches
             // command dispatch as a stray positional argument.
-            "--headless" => {},
+            "--headless" => {}
             "--uac-elevated" => set_uac_already_attempted(true),
             "--no-elevate" | "--read-only" => set_no_elevate_requested(true),
             "--no-update-check" => set_skip_update_check(true),

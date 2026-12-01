@@ -1481,13 +1481,10 @@ where
         return Ok(());
     }
     let cache = cache_directory(options);
+    let cache_path = cache.to_string_lossy().to_string();
+    let doctor_args = ["--headless", "--cache-dir", cache_path.as_str(), "doctor"];
     let result = if cfg!(target_os = "macos") && is_root() {
-        run_as_target_user(
-            options,
-            &cli,
-            &["--headless", "--cache-dir", cache.to_string_lossy().as_ref(), "doctor"],
-            &[],
-        )
+        run_as_target_user(options, &cli, &doctor_args, &[])
     } else {
         let mut command = quiet_command(&cli);
         command

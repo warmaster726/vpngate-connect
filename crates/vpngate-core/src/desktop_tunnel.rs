@@ -673,9 +673,7 @@ pub fn get_default_gateway() -> GatewayInfo {
 fn query_linux_ifaces(prefixes: &[&str]) -> BTreeMap<String, String> {
     let mut map = BTreeMap::new();
     if cfg!(target_os = "linux")
-        && let Ok(out) = quiet_cmd("ip")
-            .args(["-4", "-o", "addr", "show"])
-            .output()
+        && let Ok(out) = quiet_cmd("ip").args(["-4", "-o", "addr", "show"]).output()
     {
         for line in String::from_utf8_lossy(&out.stdout).lines() {
             let parts: Vec<&str> = line.split_whitespace().collect();
@@ -1044,9 +1042,7 @@ pub fn probe_linux_l2tp_kernel_support() -> std::result::Result<(), String> {
 
     // Inspect `/proc/config.gz` if exposed (common on custom/WSL2/microVM kernels without loadable modules)
     if Path::new("/proc/config.gz").is_file()
-        && let Ok(out) = quiet_cmd("gzip")
-            .args(["-dc", "/proc/config.gz"])
-            .output()
+        && let Ok(out) = quiet_cmd("gzip").args(["-dc", "/proc/config.gz"]).output()
         && out.status.success()
     {
         let cfg_txt = String::from_utf8_lossy(&out.stdout);
