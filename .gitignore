@@ -70,3 +70,5 @@ web/.dev.vars
 web/.dev.vars.*
 web/node_modules/
 web/build/
+__pycache__/
+*.py[cod]
