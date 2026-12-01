@@ -33,8 +33,14 @@ jobs:
 
       - name: Check Rust formatting across both Cargo workspaces
         run: |
-          cargo fmt --all -- --check
-          cargo fmt --manifest-path crates/vpngate-gui/Cargo.toml --all -- --check
+          status=0
+          for workspace in "." "crates/vpngate-gui"; do
+            if ! cargo fmt --manifest-path "$workspace/Cargo.toml" --all -- --check; then
+              status=1
+              echo "::error title=Rust formatting::$workspace needs 'cargo fmt --all' (see the diff above)."
+            fi
+          done
+          exit "$status"
 
       - name: Run Rust installer, updater, core, and CLI tests
         run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli

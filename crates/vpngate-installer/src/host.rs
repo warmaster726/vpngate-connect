@@ -1485,12 +1485,7 @@ where
         run_as_target_user(
             options,
             &cli,
-            &[
-                "--headless",
-                "--cache-dir",
-                cache.to_string_lossy().as_ref(),
-                "doctor",
-            ],
+            &["--headless", "--cache-dir", cache.to_string_lossy().as_ref(), "doctor"],
             &[],
         )
     } else {
