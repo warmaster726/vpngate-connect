@@ -1,0 +1,98 @@
+name: Validate source changes
+
+# Validation-only workflow. It runs on every branch and pull request so contributors keep
+# format, test, and authoring feedback, but it never builds, packages, or publishes installers:
+# those actions are restricted to the production branch by `build-installers.yml`.
+on:
+  push:
+    branches:
+      - '**'
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vpngate-validate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  validate:
+    name: Format, test, and authoring checks
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check Rust formatting across both Cargo workspaces
+        run: |
+          cargo fmt --all -- --check
+          cargo fmt --manifest-path crates/vpngate-gui/Cargo.toml --all -- --check
+
+      - name: Run Rust installer, updater, core, and CLI tests
+        run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
+
+      - name: Validate installer authoring inputs
+        run: |
+          python3 -m py_compile installer-packaging/package_client.py installer-packaging/test_package_client.py installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
+          python3 -m unittest discover -s installer-packaging -p 'test_package_client.py'
+          python3 -m unittest discover -s installer-packaging/windows -p 'test_*.py'
+
+      - name: Verify desktop version metadata is consistent
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import re
+          import tomllib
+          version = Path('assets/desktop-version.txt').read_text().strip()
+          cargo = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
+          gui = tomllib.loads(Path('crates/vpngate-gui/Cargo.toml').read_text())['package']['version']
+          core_source = Path('crates/vpngate-core/src/update.rs').read_text()
+          core_match = re.search(r'pub const PRODUCT_VERSION: &str = "([^"]+)";', core_source)
+          core = core_match.group(1) if core_match else None
+          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', version):
+              raise SystemExit(f'desktop version must be a bare X.Y.Z value: {version!r}')
+          if version != cargo or version != gui or version != core:
+              raise SystemExit(
+                  f'desktop/app version metadata differ: desktop={version}, workspace={cargo}, '
+                  f'gui={gui}, core={core}'
+              )
+          print(f'desktop/Cargo manifests and core product version agree on {version}')
+          PY
+
+      - name: Validate installer authoring policy
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          root = ET.parse('installer-packaging/windows/VpngateConnect.wxs').getroot()
+          wix = '{http://wixtoolset.org/schemas/v4/wxs}'
+          package = root.find(f'{wix}Package')
+          if package is None or package.get('Name') != 'VPN Gate Connect':
+              raise SystemExit('WiX package must install the VPN Gate Connect Desktop app.')
+          shortcut = root.find(f'.//{wix}Shortcut[@Id="DesktopGuiShortcut"]')
+          if shortcut is None or shortcut.get('Target') != '[#GuiExecutable]':
+              raise SystemExit('WiX Start Menu shortcut must launch the prebuilt Desktop GUI.')
+          if root.find(f'.//{wix}CustomAction') is not None:
+              raise SystemExit('WiX must not install a separate helper or run download custom actions.')
+          print('WiX source XML, direct Desktop payload, and GUI shortcut validated')
+          PY
+          bash -n installer-packaging/linux/create-appimage-installer.sh
+
+      - name: Confirm package builds are production-only
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          workflow = Path('.github/workflows/build-installers.yml').read_text()
+          if 'production-guard' not in workflow:
+              raise SystemExit('build-installers.yml must keep its production branch guard.')
+          if 'VPNGATE_PRODUCTION_REF: refs/heads/main' not in workflow:
+              raise SystemExit('production branch guard must point at refs/heads/main.')
+          print('installer package builds remain restricted to the production branch')
+          PY
