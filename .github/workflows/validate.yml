@@ -46,7 +46,7 @@ jobs:
               printf '```\n\n' >> "$RUNNER_TEMP/rustfmt.diff"
               # Annotations are the one channel that renders the exact patch for anyone who
               # cannot run `cargo fmt` locally; newlines are percent-escaped as GitHub requires.
-              encoded="$(head -c 6000 "$log" | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read()))')"
+              encoded="$(head -c 50000 "$log" | python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.stdin.read()))')"
               echo "::error title=Rustfmt diff ($workspace)::${encoded}"
               echo "::error title=Rust formatting::$workspace needs 'cargo fmt --all'; the patch is attached above and in the rustfmt-diff artifact."
             fi
