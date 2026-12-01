@@ -1837,8 +1837,8 @@ where
     F: Fn(String) + ?Sized,
 {
     // Defense in depth: even a command assembled by a caller runs without a console window.
-    let output = quiet_output(&mut command)
-        .with_context(|| format!("could not start {description}"))?;
+    let output =
+        quiet_output(&mut command).with_context(|| format!("could not start {description}"))?;
     report_output(&output, report);
     ensure!(
         output.status.success(),
