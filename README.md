@@ -36,7 +36,7 @@ Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a *
 
 ### Download a platform installer
 
-Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.5`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
+Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.6`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
 
 Available installers:
 
@@ -76,10 +76,11 @@ cargo build --release --locked -p vpngate-cli --target x86_64-unknown-linux-gnu
 
 ## Native GUI and CLI Command Service
 
-Desktop 0.5.5 installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
+Desktop 0.5.6 installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
 
 - **VPN Gate Connect GUI** — run `vpngate-gui` for the eframe/egui interface on Linux, Windows 11, or macOS. It supports light/dark themes, connect, relay browsing, tools, status, diagnostics, watchdog, disconnect, and desktop update actions.
 - **CLI action service** — run `vpngate --help` for the retained command/subcommand and operational flag reference. With no command, `vpngate` prints help; it does not open a terminal dashboard, GTK/VTE host, or Windows Terminal window.
+- **No command-line pop-ups** — the desktop GUI is a window-only application on Windows. Every helper it starts (the companion `vpngate` service, `rasdial`, `powershell`, `taskkill`, `route`, OpenVPN, the built-in IKEv1 daemon, the reconnect watchdog, and the installer's `reg.exe`/`netsh.exe` helpers) is created with console-suppression flags, so no console window is allocated, flashed, or left behind. GUI actions pass `--headless` to `vpngate`, which also avoids re-attaching a console during UAC elevation. The installer GUI is likewise window-only, and its CLI actions keep their normal terminal output when run from a shell.
 
 Only the GUI uses the per-user OS-backed singleton lock. GUI command actions run through the companion `vpngate` binary, and short-lived service commands remain available while the GUI is open. Connect cancellation is operation-specific and retains rollback: cancelling a connection returns after VPN Gate tunnel/profile changes are rolled back or left unchanged.
 

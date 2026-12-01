@@ -12,6 +12,7 @@ use std::time::Duration;
 use anyhow::{Context, Result, bail, ensure};
 
 use crate::cli::CommonArgs;
+use crate::process::{quiet_command, quiet_output};
 use crate::transaction::{manifest_relative_path, verify_install};
 
 #[cfg(target_os = "linux")]
@@ -205,7 +206,7 @@ fn lookup_user_home(user: &str) -> Option<PathBuf> {
 
 #[cfg(target_os = "macos")]
 fn active_console_home() -> Option<PathBuf> {
-    let user = Command::new("/usr/bin/stat")
+    let user = quiet_command("/usr/bin/stat")
         .args(["-f", "%Su", "/dev/console"])
         .output()
         .ok()?;
@@ -213,7 +214,7 @@ fn active_console_home() -> Option<PathBuf> {
     if user.is_empty() || matches!(user.as_str(), "root" | "loginwindow" | "_mbsetupuser") {
         return None;
     }
-    let output = Command::new("/usr/bin/dscl")
+    let output = quiet_command("/usr/bin/dscl")
         .args([".", "-read", &format!("/Users/{user}"), "NFSHomeDirectory"])
         .output()
         .ok()?;
@@ -337,7 +338,7 @@ where
     let cache = cache_directory(options);
     let system_cli = system_prefix().join("bin/vpngate");
     if installed_client_is_safe(&system_prefix(), &system_cli) {
-        let mut command = Command::new(&system_cli);
+        let mut command = quiet_command(&system_cli);
         command
             .args(["disconnect"])
             .env("VPNGATE_CACHE_DIR", &cache);
@@ -589,9 +590,10 @@ where
                     cli.display()
                 ));
             } else {
-                let mut command = Command::new(cli);
+                let mut command = quiet_command(cli);
+                // `--headless` keeps the client from claiming any console during uninstall.
                 command
-                    .args(["--uac-elevated", "--cache-dir"])
+                    .args(["--uac-elevated", "--headless", "--cache-dir"])
                     .arg(&cache)
                     .arg("disconnect");
                 let _ = run_and_report(command, "disconnect legacy VPN Gate session", report);
@@ -1045,7 +1047,7 @@ where
     if find_program("nmcli").is_none() {
         return Ok(());
     }
-    let output = Command::new("nmcli")
+    let output = quiet_command("nmcli")
         .args(["-t", "-f", "UUID,NAME,TYPE", "connection", "show"])
         .output();
     let Ok(output) = output else { return Ok(()) };
@@ -1095,7 +1097,7 @@ where
         return Ok(());
     }
     if find_program("ip").is_some() {
-        if let Ok(output) = Command::new("ip").args(["xfrm", "policy"]).output() {
+        if let Ok(output) = quiet_command("ip").args(["xfrm", "policy"]).output() {
             if String::from_utf8_lossy(&output.stdout).contains("priority 1701") {
                 optional_command(
                     options,
@@ -1106,7 +1108,7 @@ where
                 );
             }
         }
-        if let Ok(output) = Command::new("ip").args(["xfrm", "state"]).output() {
+        if let Ok(output) = quiet_command("ip").args(["xfrm", "state"]).output() {
             if String::from_utf8_lossy(&output.stdout).contains("reqid 17010") {
                 optional_command(
                     options,
@@ -1119,7 +1121,7 @@ where
         }
     }
     if find_program("nft").is_some() {
-        if let Ok(output) = Command::new("nft")
+        if let Ok(output) = quiet_command("nft")
             .args(["-a", "list", "chain", "inet", "filter", "input"])
             .output()
         {
@@ -1483,13 +1485,18 @@ where
         run_as_target_user(
             options,
             &cli,
-            &["--cache-dir", cache.to_string_lossy().as_ref(), "doctor"],
+            &[
+                "--headless",
+                "--cache-dir",
+                cache.to_string_lossy().as_ref(),
+                "doctor",
+            ],
             &[],
         )
     } else {
-        let mut command = Command::new(&cli);
+        let mut command = quiet_command(&cli);
         command
-            .args(["--cache-dir"])
+            .args(["--headless", "--cache-dir"])
             .arg(&cache)
             .arg("doctor")
             .env("VPNGATE_CACHE_DIR", &cache);
@@ -1776,7 +1783,7 @@ where
         ));
         return Ok(());
     }
-    let output = Command::new(program)
+    let output = quiet_command(program)
         .args(args)
         .output()
         .with_context(|| format!("could not start {program}"))?;
@@ -1820,7 +1827,7 @@ fn optional_command_owned<F>(
         ));
         return;
     }
-    match Command::new(program).args(args).output() {
+    match quiet_command(program).args(args).output() {
         Ok(output) if output.status.success() => {
             report(format!("[ok] {description}"));
             report_output(&output, report);
@@ -1837,8 +1844,8 @@ fn run_and_report<F>(mut command: Command, description: &str, report: &F) -> Res
 where
     F: Fn(String) + ?Sized,
 {
-    let output = command
-        .output()
+    // Defense in depth: even a command assembled by a caller runs without a console window.
+    let output = quiet_output(&mut command)
         .with_context(|| format!("could not start {description}"))?;
     report_output(&output, report);
     ensure!(
@@ -1894,7 +1901,7 @@ fn run_as_target_user(
     if is_root() {
         if let Some(user) = target_user(options) {
             let home = target_home(options);
-            let mut command = Command::new("/usr/bin/sudo");
+            let mut command = quiet_command("/usr/bin/sudo");
             command
                 .arg("-u")
                 .arg(user)
@@ -1909,7 +1916,7 @@ fn run_as_target_user(
                 .context("could not run command as the macOS console user");
         }
     }
-    let mut command = Command::new(program);
+    let mut command = quiet_command(program);
     command.args(args);
     for (name, value) in extra {
         command.env(name, value);
@@ -1926,7 +1933,7 @@ fn target_user(options: &CommonArgs) -> Option<String> {
     }
     #[cfg(target_os = "macos")]
     {
-        if let Ok(output) = Command::new("/usr/bin/stat")
+        if let Ok(output) = quiet_command("/usr/bin/stat")
             .args(["-f", "%Su", "/dev/console"])
             .output()
         {
@@ -1968,7 +1975,7 @@ fn normalize_windows_path_entry(entry: &str) -> String {
 
 #[cfg(windows)]
 fn read_windows_user_path() -> std::result::Result<Option<(String, &'static str)>, String> {
-    let output = Command::new("reg.exe")
+    let output = quiet_command("reg.exe")
         .args(["query", "HKCU\\Environment", "/v", "Path"])
         .output()
         .map_err(|error| format!("could not start reg.exe: {error}"))?;
@@ -2094,7 +2101,7 @@ where
         ));
         return;
     }
-    let result = Command::new("reg.exe")
+    let result = quiet_command("reg.exe")
         .args([
             "add",
             "HKCU\\Environment",
@@ -2150,7 +2157,7 @@ where
     for key in keys {
         match query_registry_value(key, "OPENVPN-GUI") {
             Ok(None) => {}
-            Ok(Some(_)) => match Command::new("reg.exe")
+            Ok(Some(_)) => match quiet_command("reg.exe")
                 .args(["delete", key, "/v", "OPENVPN-GUI", "/f"])
                 .output()
             {
@@ -2216,7 +2223,7 @@ where
     } else {
         "pwsh.exe"
     };
-    let result = Command::new(shell)
+    let result = quiet_command(shell)
         .args(["-NoProfile", "-NonInteractive", "-Command", script])
         .env("VPNGATE_LINK", &link)
         .env("VPNGATE_TARGET", &target)
@@ -2280,7 +2287,7 @@ where
 
 #[cfg(windows)]
 fn query_registry_value(key: &str, name: &str) -> Result<Option<String>> {
-    let output = Command::new("reg.exe")
+    let output = quiet_command("reg.exe")
         .args(["query", key, "/v", name])
         .output()
         .context("could not start reg.exe while reading a Windows registry value")?;
@@ -2381,7 +2388,7 @@ where
             report("[ok] Windows L2TP/IPsec NAT-T registry value is already DWORD 2.".to_string())
         }
         _ => {
-            let result = Command::new("reg.exe")
+            let result = quiet_command("reg.exe")
                 .args(["add", key, "/v", name, "/t", "REG_DWORD", "/d", "2", "/f"])
                 .output()
                 .context(
@@ -2459,7 +2466,7 @@ where
         report("[ok] Windows NAT-T override was already absent.".to_string());
         return Ok(());
     }
-    let output = Command::new("reg.exe")
+    let output = quiet_command("reg.exe")
         .args(["delete", key, "/v", name, "/f"])
         .output()
         .context("could not start reg.exe while restoring the Windows NAT-T setting")?;
@@ -2549,7 +2556,7 @@ where
             report,
         );
     }
-    let adapters = Command::new(&openvpn)
+    let adapters = quiet_command(&openvpn)
         .arg("--show-adapters")
         .output()
         .ok()

@@ -4,7 +4,7 @@ use std::fs;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
@@ -103,7 +103,9 @@ pub mod win_uac {
     use super::quote_windows_arg;
 
     const SEE_MASK_NOCLOSEPROCESS: u32 = 0x0000_0040;
-    const SW_SHOWNORMAL: i32 = 1;
+    /// `SW_HIDE`: the elevated child inherits a hidden initial show state, so the UAC hand-off
+    /// never flashes an empty console frame before the child starts writing to the GUI log.
+    const SW_HIDE: i32 = 0;
     const INFINITE: u32 = 0xFFFF_FFFF;
 
     #[repr(C)]
@@ -172,7 +174,7 @@ pub mod win_uac {
                 params_w.as_ptr()
             },
             lp_directory: cwd_w.as_ref().map_or(null(), |v| v.as_ptr()),
-            n_show: SW_SHOWNORMAL,
+            n_show: SW_HIDE,
             h_inst_app: null_mut(),
             lp_id_list: null_mut(),
             lp_class: null(),
@@ -260,6 +262,7 @@ pub fn elevate_self(paths: &AppPaths, sub_args: &[String]) -> i32 {
     #[cfg(unix)]
     {
         let mut elevated_args = vec![
+            "--headless".to_string(),
             "--cache-dir".to_string(),
             paths.cache_dir.display().to_string(),
         ];
@@ -290,6 +293,7 @@ pub fn elevate_self(paths: &AppPaths, sub_args: &[String]) -> i32 {
         }
         let mut full_args = vec![
             "--uac-elevated".to_string(),
+            "--headless".to_string(),
             "--cache-dir".to_string(),
             paths.cache_dir.display().to_string(),
         ];
@@ -1514,41 +1518,13 @@ fn installer_asset_for_current_host() -> Option<&'static str> {
     installer_asset_for(std::env::consts::OS, std::env::consts::ARCH)
 }
 
+/// Opens `url` in the default browser through the shared console-free launcher.
+///
+/// This previously used `explorer.exe`, which is a GUI binary on Windows but still hands the
+/// URL to a shell association that can spawn console helpers; the core helper uses the
+/// `rundll32 url.dll` protocol handler instead and is shared with the GUI.
 fn try_open_url(url: &str) -> bool {
-    #[cfg(target_os = "windows")]
-    {
-        Command::new("explorer.exe")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(target_os = "macos")]
-    {
-        Command::new("open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(target_os = "linux")]
-    {
-        Command::new("xdg-open")
-            .arg(url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .is_ok()
-    }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
-    {
-        false
-    }
+    vpngate_core::open_url_hidden(url)
 }
 
 pub async fn cmd_upgrade(paths: &AppPaths, assume_yes: bool) -> io::Result<i32> {

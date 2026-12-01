@@ -1,7 +1,5 @@
 use std::fs;
 use std::path::{Component, Path, PathBuf};
-#[cfg(target_os = "macos")]
-use std::process::Command;
 
 use anyhow::{Context, Result, bail, ensure};
 use tempfile::TempDir;
@@ -9,6 +7,9 @@ use tempfile::TempDir;
 use crate::cli::{CommonArgs, InstallArgs, UninstallArgs, VerifyArgs};
 use crate::client_package;
 use crate::host;
+use crate::process;
+#[cfg(target_os = "macos")]
+use crate::process::quiet_command;
 use crate::transaction::{
     PlannedFile, install_plan, manifest_relative_path, uninstall as uninstall_files, verify_install,
 };
@@ -23,6 +24,11 @@ where
             options.yes,
             "installation changes require explicit confirmation; pass --yes or use the installer GUI"
         );
+    }
+    // The installer GUI runs these actions from a windowless process; drop any console it was
+    // handed so no command-line window sits on screen for the whole install or uninstall.
+    if !options.dry_run {
+        process::detach_console_window();
     }
     validate_host()?;
     let prefix = install_prefix(options)?;
@@ -75,6 +81,11 @@ where
             "uninstall changes require explicit confirmation; pass --yes or use the installer GUI"
         );
     }
+    // The installer GUI runs these actions from a windowless process; drop any console it was
+    // handed so no command-line window sits on screen for the whole install or uninstall.
+    if !options.dry_run {
+        process::detach_console_window();
+    }
     validate_host()?;
     let prefix = install_prefix(options)?;
     validate_prefix_scope(&prefix, !options.user_only)?;
@@ -121,7 +132,7 @@ fn validate_host() -> Result<()> {
     );
     #[cfg(target_os = "macos")]
     {
-        let output = Command::new("/usr/sbin/sysctl")
+        let output = quiet_command("/usr/sbin/sysctl")
             .args(["-in", "sysctl.proc_translated"])
             .output();
         if output.is_ok_and(|output| {
@@ -587,7 +598,7 @@ mod tests {
             "dry-run must not create the client install prefix"
         );
         let output = lines.into_inner().join("\n");
-        assert!(output.contains("Would download prebuilt client version 0.5.5 for linux-x64"));
+        assert!(output.contains("Would download prebuilt client version 0.5.6 for linux-x64"));
         assert!(output.contains("No client package was downloaded"));
         assert!(!output.contains("cargo build"));
         assert!(!output.contains("Rust toolchain"));

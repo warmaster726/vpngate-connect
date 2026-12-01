@@ -29,6 +29,21 @@ pub const CYAN: &str = "\x1b[1;36m";
 static LAST_TRANSIENT_VIS_LEN: AtomicUsize = AtomicUsize::new(0);
 static WIN_VT_ENABLED: AtomicBool = AtomicBool::new(!cfg!(windows));
 static WORK_PROGRESS_FILE: OnceLock<PathBuf> = OnceLock::new();
+static HEADLESS_SESSION: AtomicBool = AtomicBool::new(false);
+
+/// Marks the process as a GUI-owned session before any output happens.
+///
+/// A headless session must never touch the Win32 console (codepage, title, VT modes): those
+/// calls force Windows to give a windowless child process a brand-new console window, which
+/// appears on top of the desktop GUI. Progress already flows through `--progress-file`, so
+/// console rendering is not needed; real terminals keep the full interactive output.
+pub fn init_headless_session(headless: bool) {
+    HEADLESS_SESSION.store(headless, Ordering::Relaxed);
+}
+
+pub fn is_headless_session() -> bool {
+    HEADLESS_SESSION.load(Ordering::Relaxed)
+}
 
 pub fn set_work_progress_file(path: PathBuf) {
     let _ = WORK_PROGRESS_FILE.set(path);
@@ -246,7 +261,15 @@ mod win_console {
 }
 
 /// Initializes UTF-8 codepage (65001) and VT100 ANSI processing on Windows 11 PowerShell / conhost.
+///
+/// Headless (GUI-owned) sessions return immediately: every Win32 console call below forces
+/// Windows to allocate a console window for a process that does not own one, which is exactly
+/// the pop-up this build removes.
 pub fn init_console(set_title: bool) {
+    if is_headless_session() {
+        WIN_VT_ENABLED.store(false, Ordering::Relaxed);
+        return;
+    }
     #[cfg(windows)]
     {
         let ok = win_console::init(set_title);
@@ -261,6 +284,9 @@ pub fn init_console(set_title: bool) {
 
 /// Re-asserts VT100 mode on Windows in case a child console process modified `CONOUT$` flags.
 pub fn ensure_windows_vt_mode() -> bool {
+    if is_headless_session() {
+        return false;
+    }
     #[cfg(windows)]
     {
         let ok = win_console::enable_vt_processing();
@@ -940,6 +966,18 @@ mod tests {
     fn formats_durations_cleanly() {
         assert_eq!(format_duration(65), "01:05");
         assert_eq!(format_duration(3661), "01:01:01");
+    }
+
+    #[test]
+    fn headless_sessions_never_touch_the_console() {
+        // The GUI launches `vpngate --headless`; while that flag is set no console API may run,
+        // because each one makes Windows give the windowless child its own console window.
+        init_headless_session(true);
+        assert!(is_headless_session());
+        init_console(false);
+        assert!(!ensure_windows_vt_mode());
+        init_headless_session(false);
+        assert!(!is_headless_session());
     }
 
     #[test]
