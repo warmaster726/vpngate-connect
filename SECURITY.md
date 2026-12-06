@@ -2,22 +2,29 @@
 
 ## Supported Versions
 
-Security fixes are applied exclusively on the active **`main`** branch (Pure-Rust 64-bit Desktop Edition `0.3.x`, x86_64 and ARM64). Ongoing work lives on **`develop`** and is not a supported release line until it is merged to `main`.
+Security fixes are developed against the active **`main`** branch. The checked-in desktop version is **`0.5.6`** (`assets/desktop-version.txt`). Security fixes are not backported to older releases unless a release announcement explicitly says otherwise. **`develop`** and other unmerged branches are not supported security lines.
 
-| Branch / Version | Status | Supported |
+| Code line | Status | Security fixes |
 | :--- | :--- | :--- |
-| **`main`** (Rust Workspace `0.3.x`) | Active | Yes |
-| **`develop`** | Integration | No |
-
-## Security Architecture Highlights
-
-- **Memory-Safe TLS & Cryptography**: Uses pure-Rust `rustls` and pure-Rust `AES-256/128/3DES` + `HMAC-SHA1/MD5` + `MODP-1024` IKEv1 packet handling without linking C OpenSSL into the core binary.
-- **Strict Cryptographic Pre-Flight**: Archive or mirror-sourced L2TP candidate IPs are treated as untrusted until live IKEv1 Aggressive Mode `HASH_R` (`PSK == "vpn"`) verification succeeds and tunnel data-plane egress is verified.
-- **DNS & Route Leak Prevention**: Locks tunnel DNS (`/etc/resolv.conf` + `systemd-resolved` on Linux, interface DNS & `block-outside-dns` on Windows 11) and preserves loopback IPv6 while restoring host networking cleanly on `vpngate disconnect` or `Ctrl+C`.
-- **Least-Privilege File Ownership & Permissions**: Ephemeral tunnel credentials and PID/state files under `/run/vpngate-l2tp` and `~/.cache/vpngate` use restricted permissions and are scrubbed on `vpngate disconnect` and `--uninstall`.
+| **`main`** (checked-in version `0.5.6`) | Active | Yes |
+| **`develop`** | Integration | No, until merged to `main` |
+| Older release artifacts | Unsupported by default | No, unless explicitly announced |
 
 ## Reporting a Vulnerability
 
-Please **do not** post unpatched privilege-escalation, command-injection, or DNS/route-leak vulnerabilities in public issues with exploit details.
+Please do not publish unpatched vulnerability details or exploit instructions in public issues. This includes privilege escalation, command injection or code execution, sensitive-data exposure, installer/update-chain issues, and DNS or route leaks.
 
-Instead, report security issues privately through **[GitHub Private Vulnerability Reporting](https://github.com/warmaster726/vpngate-connect/security/advisories/new)** on this repository (or open a minimal GitHub Issue requesting a private contact channel if advisories are disabled).
+Report suspected vulnerabilities privately through [GitHub Private Vulnerability Reporting](https://github.com/warmaster726/vpngate-connect/security/advisories/new). If private reporting is unavailable, open a minimal public issue asking the maintainer for a private contact channel; do not include exploit details there.
+
+Include the affected version or commit, operating system and architecture, reproduction steps, and impact. Do not include VPN profiles, credentials, private keys, access tokens, or unrelated personal data. No response-time SLA is promised.
+
+## Security-Relevant Design and Limitations
+
+- **HTTPS clients:** The Rust HTTP client is configured to use `rustls` for HTTPS. This does not replace keeping dependencies and the host operating system up to date.
+- **L2TP/IPsec:** The application contains a Rust IKEv1 implementation and verifies candidate relays against VPN Gate's publicly shared `PSK = "vpn"`. The protocol support includes legacy algorithms such as AES-CBC, 3DES, SHA-1, MD5, and MODP-1024. A successful pre-flight check verifies compatibility with that shared secret; it does not authenticate a relay as trustworthy or make the protocol suitable for high-assurance confidentiality.
+- **OpenVPN:** OpenVPN tunnels rely on the OpenVPN executable installed on the host. Keep that software current; its security and configuration are part of the host's trust boundary.
+- **Volunteer relays:** VPN Gate relays are operated by volunteers and should be treated as untrusted. A relay can observe traffic that is not protected end-to-end. Use HTTPS/TLS for sensitive application traffic, and do not rely on VPN Gate for anonymity or trusted-endpoint guarantees.
+- **Routes and DNS:** The client changes platform network state while connecting and attempts to restore it when disconnecting. Behavior depends on the operating system and network-management stack; this is not a guarantee that every system is leak-free.
+- **Local files:** Some Unix session and instance files are created with restrictive `0600` permissions. This is not encryption, does not protect data from the administrator/root account, and should not be read as a claim that every cache or application file is secret.
+
+These notes describe the current implementation and known trust boundaries; they are not a security audit or a guarantee that the software is free of vulnerabilities.
