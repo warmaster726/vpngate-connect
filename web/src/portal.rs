@@ -18,6 +18,24 @@ mod tests {
     }
 
     #[test]
+    fn parallel_discovery_shows_four_uniform_cards_including_the_lead() {
+        let js = include_str!("../assets/portal.js");
+        let css = include_str!("../assets/portal.css");
+        // Four handshakes run at once, and the lead relay is one of those four slots.
+        assert!(js.contains("var WALK_PARALLEL = 4;"));
+        assert!(!js.contains("WALK_BOXES"));
+        assert!(js.contains("var from = headJobIdx;"));
+        assert!(js.contains("Math.min(jobs.length, from + WALK_PARALLEL)"));
+        // The lead is drawn by the same hop card as every other in-flight relay.
+        assert!(js.contains("if (h.lead) cls += \" head\";"));
+        assert!(js.contains("function renderWalkPanelHtml()"));
+        assert!(js.contains("wrap.innerHTML = renderWalkPanelHtml();"));
+        assert!(js.contains("Same card for all \" + hops.length + \" handshakes in this batch — lead included."));
+        assert!(css.contains(".hop-card.head"));
+        assert!(css.contains(".hop-lead"));
+    }
+
+    #[test]
     fn portal_lets_users_add_several_countries() {
         let html = include_str!("../assets/portal.html.in");
         let js = include_str!("../assets/portal.js");

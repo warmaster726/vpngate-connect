@@ -4,6 +4,8 @@
 
   var verifyGen = 0;
   var walkAbort = null;
+  /* Parallel discovery budget: every in-flight handshake is one slot, lead included. */
+  var WALK_PARALLEL = 4;
   var countryMenuDirty = false;
   var state = {
     tab: "connect",
@@ -597,10 +599,8 @@
     var hop = fmtElapsed(Date.now() - (state.hopStartedAt || Date.now()));
     var total = fmtElapsed(Date.now() - (state.walkStartedAt || Date.now()));
     var hopEl = document.getElementById("verify-elapsed");
-    var hopStat = document.getElementById("hero-hop-elapsed");
     var txt = document.getElementById("status-text");
     if (hopEl) hopEl.textContent = hop + " this hop · " + total + " total";
-    if (hopStat) hopStat.textContent = hop;
     var hopEls = document.querySelectorAll(".hop-elapsed");
     for (var hi = 0; hi < hopEls.length; hi++) {
       var started = Number(hopEls[hi].getAttribute("data-hop-start") || 0);
@@ -790,18 +790,21 @@
   function renderWalkHopsHtml() {
     var hops = state.walkHops || [];
     if (!state.verifying || !hops.length) return "";
-    var html = '<div class="hop-grid" aria-label="Prefetch handshake hops">';
+    var html = '<div class="hop-grid" aria-label="Parallel handshake slots">';
     for (var i = 0; i < hops.length; i++) {
       var h = hops[i];
-      var selectable = (h.status === "live" || h.status === "partial") && h.payload;
+      var selectable = !h.lead && (h.status === "live" || h.status === "partial") && h.payload;
       var cls = "hop-card " + (h.status || "testing");
       if (selectable) cls += " selectable";
+      if (h.lead) cls += " head";
       var ping = (!h.ping_ms || h.ping_ms >= 9999) ? "—" : (h.ping_ms + " ms");
       html += '<div class="' + cls + '" data-walk-ip="' + esc(h.ip) + '" data-selectable="' + (selectable ? "1" : "0") + '"' +
-        (selectable ? ' role="button" tabindex="0" title="Use this live relay and stop scanning"' : "") + ">" +
+        (selectable ? ' role="button" tabindex="0" title="Use this live relay and stop scanning"' : "") +
+        (h.lead ? ' aria-current="true" title="Lead relay of this batch"' : "") + ">" +
         '<div class="hop-card-top">' +
           '<div class="hop-card-title">' + flagEmoji(h.country_short) + " " + esc(h.country_long || "Relay") +
-            ' <span class="hop-slot">[' + (h.index + 1) + "/" + state.walkTotal + "]</span></div>" +
+            ' <span class="hop-slot">[' + (h.index + 1) + "/" + state.walkTotal + "]</span>" +
+            (h.lead ? ' <span class="hop-lead">LEAD</span>' : "") + "</div>" +
           hopStatusBadge(h.status) +
         "</div>" +
         '<div class="hop-card-host">' + esc(h.host) + " · " + esc(h.ip) + "</div>" +
@@ -810,13 +813,36 @@
       "</div>";
     }
     html += "</div>";
-    html += '<div class="hop-hint">Four prefetch hops — not the hero above. Tap LIVE to use that listed slot and stop the scan.</div>';
+    html += '<div class="hop-hint">' + (hops.length > 1
+      ? ("Same card for all " + hops.length + " handshakes in this batch — lead included. Tap a LIVE card to use that listed slot and stop the scan.")
+      : "Single handshake in flight. Tap LIVE to use this listed slot and stop the scan.") + "</div>";
     return html;
+  }
+
+  function renderWalkPanelHtml() {
+    var hops = state.walkHops || [];
+    var nFlight = countTestingIps();
+    var slots = hops.length || Math.min(WALK_PARALLEL, state.walkTotal || WALK_PARALLEL);
+    return '<div class="walk-panel" aria-label="Parallel handshake batch">' +
+      '<div class="walk-panel-top">' +
+        '<div class="walk-panel-title">Parallel handshake batch' +
+          ' <span class="hop-slot">[' + (state.walkSlot || 1) + "/" + (state.walkTotal || 0) + "]</span></div>" +
+        '<div class="walk-panel-count">' + nFlight + "/" + slots + " in flight</div>" +
+      "</div>" +
+      '<div class="progress-track"><div class="progress-fill"></div></div>' +
+      '<div class="progress-label">' + esc(state.verifyLabel || "Testing live path") +
+        ' · <span id="verify-elapsed">0.0s this hop · 0.0s total</span></div>' +
+      (renderWalkHopsHtml() || '<div class="hop-hint">Waiting for the first handshake result…</div>') +
+    "</div>";
   }
 
   function renderConnectHero() {
     var wrap = document.getElementById("hero-container");
     if (!wrap) return;
+    if (state.verifying) {
+      wrap.innerHTML = renderWalkPanelHtml();
+      return;
+    }
     var candidates = getConnectCandidates();
     if (candidates.length === 0) {
       wrap.innerHTML = '<div class="card"><div class="card-title">No matching relays</div>' +
@@ -837,25 +863,18 @@
       || (srv.openvpn && srv.udp_port > 0 && !canUdp)
       || (srv.openvpn && srv.tcp_port > 0 && !canTcp);
     var heroClass = "hero-relay";
-    if (state.verifying) heroClass += " testing";
-    else if (anyLive && !someLocked) heroClass += " live";
+    if (anyLive && !someLocked) heroClass += " live";
     else if (anyLive) heroClass += " partial";
     else if (srv.verify_state === "dead") heroClass += " dead";
 
     var handshakeMs;
-    if (state.verifying) handshakeMs = '<span id="hero-hop-elapsed">0.0s</span>';
-    else if (state.verified && state.verified.ip === srv.ip && state.verified.rtt_ms)
+    if (state.verified && state.verified.ip === srv.ip && state.verified.rtt_ms)
       handshakeMs = state.verified.rtt_ms + " ms";
     else if (srv.verified_rtt_ms) handshakeMs = srv.verified_rtt_ms + " ms";
     else handshakeMs = "—";
 
     var lockHtml;
-    if (state.verifying) {
-      lockHtml = '<div class="progress-track"><div class="progress-fill"></div></div>' +
-        '<div class="progress-label">' + esc(state.verifyLabel || "Testing live path") +
-        ' · <span id="verify-elapsed">0.0s this hop · 0.0s total</span></div>' +
-        renderWalkHopsHtml();
-    } else if (anyLive && !someLocked) {
+    if (anyLive && !someLocked) {
       lockHtml = '<div class="lock-note ok">Live path on ' +
         esc(srv.ip) + (state.verified && state.verified.port ? (":" + esc(state.verified.port)) : "") +
         " · advertised profiles unlocked for this relay only.</div>";
@@ -914,7 +933,7 @@
       lockHtml +
       '<div class="btn-row">' + profileBtns + "</div>" +
       '<div class="btn-row" style="margin-top:8px">' +
-        '<button type="button" class="btn btn-sm" id="btn-verify-now">' + (state.verifying ? "Verifying…" : "Verify live path") + "</button>" +
+        '<button type="button" class="btn btn-sm" id="btn-verify-now">Verify live path</button>' +
         '<button type="button" class="btn btn-sm" id="btn-next-live">Find next live relay</button>' +
         '<button type="button" class="btn btn-sm" id="btn-skip-listed">Skip listed candidate</button>' +
       "</div>" +
@@ -931,14 +950,12 @@
     }
     var vBtn = document.getElementById("btn-verify-now");
     if (vBtn) {
-      vBtn.disabled = state.verifying;
       vBtn.addEventListener("click", function () {
         runRecursiveVerify({ ip: srv.ip, walk: true, wrap: true, forceIp: srv.ip });
       });
     }
     var nBtn = document.getElementById("btn-next-live");
     if (nBtn) {
-      nBtn.disabled = state.verifying;
       nBtn.addEventListener("click", function () {
         runRecursiveVerify({
           fromIndex: state.selectedIndex + 1,
@@ -949,9 +966,7 @@
     }
     var sBtn = document.getElementById("btn-skip-listed");
     if (sBtn) {
-      sBtn.disabled = state.verifying;
       sBtn.addEventListener("click", function () {
-        if (state.verifying) return;
         state.verified = null;
         state.selectedIndex = (state.selectedIndex + 1) % candidates.length;
         renderConnectHero();
@@ -1251,8 +1266,6 @@
     walkAbort = new AbortController();
     var signal = walkAbort.signal;
     var WALK_CAP = 24;
-    var WALK_PARALLEL = 5;
-    var WALK_BOXES = 4;
     var revealed = opts.ip ? revealIpInConnectList(opts.ip) : { candidates: getConnectCandidates(), index: -1 };
     var candidates = revealed.candidates;
     if (candidates.length === 0) {
@@ -1330,7 +1343,7 @@
     appendLog("info", single
       ? ("Handshake on sort slot [" + (start + 1) + "/" + candidates.length + "]")
       : ("Walking sort order from [" + (start + 1) + "/" + candidates.length +
-        "] — 1 hero + " + WALK_BOXES + " prefetch hops, 17.6s each. Slot numbers stay in listed order."));
+        "] — " + WALK_PARALLEL + " handshakes in parallel (lead included), 17.6s each. Slot numbers stay in listed order."));
 
     var winner = null;
     var probed = 0;
@@ -1356,8 +1369,9 @@
     function snapshotWalkWindow(headJobIdx) {
       if (typeof headJobIdx !== "number") headJobIdx = state.walkHeadJob || 0;
       var hops = [];
-      var from = headJobIdx + 1;
-      var until = Math.min(jobs.length, from + WALK_BOXES);
+      /* The lead relay is slot 0 of the same window, so all four cards share one shape. */
+      var from = headJobIdx;
+      var until = Math.min(jobs.length, from + WALK_PARALLEL);
       for (var h = from; h < until; h++) {
         var job = jobs[h];
         var srv = job.cand;
@@ -1376,6 +1390,8 @@
           speed_bps: srv.speed_bps,
           ping_ms: srv.ping_ms,
           status: st,
+          lead: h === headJobIdx,
+          settled: Boolean(settledMark[h]),
           payload: jobPayloads[h] || null,
           startedAt: hopStartAt[h] || Date.now()
         });

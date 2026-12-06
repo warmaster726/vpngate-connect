@@ -202,6 +202,14 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .hero-relay.testing { border-color: rgba(56,189,248,0.55); }
 .hero-relay.dead { border-color: rgba(251,113,133,0.4); }
 .hero-relay.partial { border-color: rgba(251,191,36,0.5); }
+.walk-panel {
+  background: linear-gradient(180deg, rgba(56,189,248,0.08) 0%, rgba(16,24,39,0.96) 42%);
+  border: 1px solid rgba(56,189,248,0.32); border-radius: var(--radius); padding: 15px; margin-bottom: 12px;
+  box-shadow: var(--shadow);
+}
+.walk-panel-top { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.walk-panel-title { font-size: 15px; font-weight: 700; color: #F8FAFC; letter-spacing: -0.01em; }
+.walk-panel-count { font-family: var(--mono); font-size: 11px; color: var(--cyan); }
 .relay-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; }
 .relay-country { font-size: 17px; font-weight: 700; color: #F8FAFC; letter-spacing: -0.02em; }
 .relay-host { font-family: var(--mono); font-size: 12px; color: var(--cyan); margin-top: 3px; word-break: break-all; }
@@ -251,7 +259,7 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 }
 @keyframes load-slide { 0% { width: 8%; margin-left: 0; } 50% { width: 55%; } 100% { width: 8%; margin-left: 92%; } }
 .progress-label { font-family: var(--mono); font-size: 11.5px; color: var(--cyan); }
-#verify-elapsed, #hero-hop-elapsed {
+#verify-elapsed {
   color: var(--amber); font-variant-numeric: tabular-nums; font-weight: 700;
 }
 .hop-grid {
@@ -267,6 +275,12 @@ button:focus-visible, a:focus-visible, select:focus-visible, input:focus-visible
 .hop-card.dead { border-color: rgba(251,113,133,0.35); opacity: 0.88; }
 .hop-card.selectable { cursor: pointer; }
 .hop-card.selectable:hover { border-color: rgba(52,211,153,0.8); color: #fff; }
+.hop-card.head { box-shadow: inset 3px 0 0 0 rgba(56,189,248,0.75); }
+.hop-lead {
+  display: inline-block; padding: 1px 5px; border-radius: 5px; vertical-align: middle;
+  font-family: var(--mono); font-size: 9.5px; font-weight: 700; letter-spacing: 0.06em;
+  background: var(--cyan-dim); color: var(--cyan); border: 1px solid rgba(56,189,248,0.35);
+}
 .hop-hint { margin-top: 8px; font-family: var(--mono); font-size: 11px; color: var(--muted); }
 .hop-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; }
 .hop-card-title { font-size: 13px; font-weight: 700; color: #F8FAFC; line-height: 1.3; }
