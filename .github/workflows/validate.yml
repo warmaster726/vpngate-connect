@@ -1,8 +1,8 @@
-name: Validate source changes
+name: Validate and deploy VPN Gate web
 
-# Validation-only workflow. It runs on every branch and pull request so contributors keep
-# format, test, and authoring feedback, but it never builds, packages, or publishes installers:
-# those actions are restricted to the production branch by `build-installers.yml`.
+# CI validates source changes and builds the isolated Cloudflare Worker on every branch and
+# pull request. A push to main deploys the Worker only after all CI jobs succeed. Desktop
+# installer builds and releases remain managed by their production-only workflows.
 on:
   push:
     branches:
@@ -15,7 +15,8 @@ permissions:
 
 concurrency:
   group: vpngate-validate-${{ github.ref }}
-  cancel-in-progress: true
+  # Keep production CI/deploy runs intact; other branches can replace stale validations.
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   validate:
@@ -127,3 +128,112 @@ jobs:
               raise SystemExit('production branch guard must point at refs/heads/main.')
           print('installer package builds remain restricted to the production branch')
           PY
+
+  validate-web:
+    name: Build and inspect web Worker
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust and the WebAssembly target
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Build the Cloudflare Worker
+        working-directory: web
+        run: |
+          cargo install --locked worker-build@^0.8
+          worker-build --release
+
+      - name: Verify placement and runtime logging settings
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          import tomllib
+
+          config = tomllib.loads(Path('web/wrangler.toml').read_text())
+          placement = config.get('placement', {})
+          if placement.get('region') != 'azure:eastasia' or 'mode' in placement:
+              raise SystemExit('Worker placement must use Region mode near Azure East Asia (Hong Kong).')
+
+          observability = config.get('observability', {})
+          logs = observability.get('logs', {})
+          if (observability.get('enabled') is not False
+                  or logs.get('enabled') is not False
+                  or logs.get('invocation_logs') is not False):
+              raise SystemExit('Cloudflare Worker observability and invocation logs must be disabled.')
+          print('Cloudflare Worker placement and logging policy validated')
+          PY
+
+  deploy-web:
+    name: Deploy web Worker to production
+    needs: [validate, validate-web]
+    if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    environment: production
+    concurrency:
+      group: vpngate-connect-production
+      cancel-in-progress: false
+    steps:
+      - name: Check out the validated commit
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether the web app changed
+        id: web-change
+        shell: bash
+        env:
+          BEFORE_SHA: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
+            changed=true
+          elif git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- web/ .github/workflows/validate.yml; then
+            changed=false
+          else
+            changed=true
+          fi
+          echo "changed=$changed" >> "$GITHUB_OUTPUT"
+          if [[ "$changed" == false ]]; then
+            echo 'No web app or deployment workflow changes; skipping Worker deployment.' >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Confirm Cloudflare credentials are configured
+        if: ${{ steps.web-change.outputs.changed == 'true' }}
+        shell: bash
+        env:
+          CF_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CF_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          if [[ -z "$CF_API_TOKEN" ]]; then
+            echo '::error::Set CLOUDFLARE_API_TOKEN in the GitHub production environment or repository secrets.'
+            exit 1
+          fi
+          if [[ -z "$CF_ACCOUNT_ID" ]]; then
+            echo '::error::Set CLOUDFLARE_ACCOUNT_ID in the GitHub production environment or repository secrets.'
+            exit 1
+          fi
+
+      - name: Set up Node.js for Wrangler
+        if: ${{ steps.web-change.outputs.changed == 'true' }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Deploy Worker
+        if: ${{ steps.web-change.outputs.changed == 'true' }}
+        uses: cloudflare/wrangler-action@v4
+        with:
+          apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          accountId: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          workingDirectory: web
+          wranglerVersion: '4.136.3'
+          command: deploy
