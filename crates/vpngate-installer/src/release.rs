@@ -35,7 +35,7 @@ fn copy_regular_file(source: &Path, destination: &Path, _executable: bool) -> Re
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(
             destination,
-            fs::Permissions::from_mode(if executable { 0o755 } else { 0o644 }),
+            fs::Permissions::from_mode(if _executable { 0o755 } else { 0o644 }),
         )?;
     }
     Ok(())
