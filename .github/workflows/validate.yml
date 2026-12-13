@@ -192,14 +192,14 @@ jobs:
           set -euo pipefail
           if [[ -z "$BEFORE_SHA" || "$BEFORE_SHA" =~ ^0+$ ]] || ! git cat-file -e "$BEFORE_SHA^{commit}" 2>/dev/null; then
             changed=true
-          elif git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- web/ .github/workflows/validate.yml; then
+          elif git diff --quiet "$BEFORE_SHA" "$GITHUB_SHA" -- web/; then
             changed=false
           else
             changed=true
           fi
           echo "changed=$changed" >> "$GITHUB_OUTPUT"
           if [[ "$changed" == false ]]; then
-            echo 'No web app or deployment workflow changes; skipping Worker deployment.' >> "$GITHUB_STEP_SUMMARY"
+            echo 'No web app changes; skipping Worker deployment.' >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Confirm Cloudflare credentials are configured
