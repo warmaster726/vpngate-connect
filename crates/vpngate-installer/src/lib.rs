@@ -5,6 +5,7 @@ mod host;
 mod install;
 mod logger;
 pub mod process;
+mod release;
 mod transaction;
 
 use clap::Parser;
@@ -56,6 +57,10 @@ pub fn run() -> ExitCode {
         Action::Install(options) => install::install(&options, reporter.as_ref()),
         Action::Uninstall(options) => install::uninstall(&options, reporter.as_ref()),
         Action::Verify(options) => install::verify(&options, reporter.as_ref()),
+        Action::PackageClient(options) => release::package_client(&options),
+        Action::GenerateWixPayload(options) => release::generate_wix_payload(&options),
+        Action::PackageAppImage(options) => release::package_appimage(&options),
+        Action::ValidateMsi(options) => release::validate_msi(&options),
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

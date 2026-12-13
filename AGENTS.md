@@ -22,5 +22,5 @@ Run the local equivalent of `.github/workflows/validate.yml` before pushing:
 - `cargo fmt --manifest-path Cargo.toml --all -- --check`
 - `cargo fmt --manifest-path crates/vpngate-gui/Cargo.toml --all -- --check`
 - `cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli`
-- `python -m unittest discover -s installer-packaging -p "test_package_client.py"`
-- `python -m unittest discover -s installer-packaging/windows -p "test_*.py"`
+- `cargo test --locked -p vpngate-installer`
+- `cargo test --locked -p vpngate-installer`

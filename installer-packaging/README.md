@@ -39,10 +39,10 @@ The `publish-release.yml` tag trigger calls the same reusable build/test workflo
 
 ## Local packaging helpers
 
-- `package_client.py` stages compiled platform binaries and assets into an optional versioned, hash-manifested `.tar.gz` client package.
+- `vpngate-installer package-client` stages compiled platform binaries and assets into an optional versioned, hash-manifested `.tar.gz` client package.
 - `windows/VpngateConnect.wxs` authors the per-user MSI, its direct prebuilt payload, and a Start Menu shortcut targeting the GUI.
-- `windows/generate-payload-wxs.py` creates stable WiX components for the CLI, GUI, license, and documentation; it rejects installer-app executables and symlinks.
-- `windows/validate-msi.ps1` inspects the production MSI database, builds an architecture-matched smoke MSI, and verifies direct app installation, CLI execution, shortcut targeting, uninstall, and cleanup.
-- `linux/create-appimage-installer.sh` builds the GUI AppDir into a genuine `.AppImage` using linuxdeploy’s AppImage output plugin; pass the AppDir, output path, and executable linuxdeploy AppImage as its three arguments. Its AppRun opens the existing per-user install, upgrade, launch, and uninstall dialogs with Zenity/YAD/KDialog; CLI flags include `--install-dir` and `--uninstall`.
+- `vpngate-installer generate-wix-payload` creates stable WiX components for the CLI, GUI, license, and documentation; it rejects installer-app executables and symlinks.
+- `vpngate-installer validate-msi` builds an architecture-matched smoke MSI and verifies direct app installation, CLI execution, shortcut creation, uninstall, and cleanup on Windows.
+- `vpngate-installer package-app-image` builds the GUI AppDir into a genuine `.AppImage` using linuxdeploy’s AppImage output plugin.
 
 The Rust installer/maintenance crate remains available in the source tree for archive-based tooling and its tests; it is not installed or packaged as the user-facing Desktop product.

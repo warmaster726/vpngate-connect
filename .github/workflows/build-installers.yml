@@ -148,9 +148,6 @@ jobs:
         env:
           RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
         run: |
-          python3 -m py_compile installer-packaging/package_client.py installer-packaging/test_package_client.py installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
-          python3 -m unittest discover -s installer-packaging -p 'test_package_client.py'
-          python3 -m unittest discover -s installer-packaging/windows -p 'test_*.py'
           python3 - <<'PY'
           from pathlib import Path
           import os
@@ -196,7 +193,6 @@ jobs:
               raise SystemExit('WiX must not install a separate helper or run download custom actions.')
           print('WiX source XML, direct Desktop payload, and GUI shortcut validated')
           PY
-          bash -n installer-packaging/linux/create-appimage-installer.sh
 
   windows:
     needs: validate
@@ -283,15 +279,13 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Desktop CLI --version smoke test failed.' }
 
           $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
-          $packageArgs = @(
-            '--repository-root', $PWD.Path,
-            '--cli', $clientCli,
-            '--gui', $clientGui,
-            '--target', "windows-$arch",
-            '--version', $desktopVersion,
-            '--output', $clientArchive
-          )
-          python installer-packaging/package_client.py @packageArgs
+          cargo run --locked --release -p vpngate-installer -- package-client `
+            --repository-root $PWD.Path `
+            --cli $clientCli `
+            --gui $clientGui `
+            --target "windows-$arch" `
+            --version $desktopVersion `
+            --output $clientArchive
           if ($LASTEXITCODE -ne 0) { throw 'Could not package the standalone Windows client archive.' }
           if (-not (Test-Path -LiteralPath $clientArchive -PathType Leaf)) { throw "Client archive was not created: $clientArchive" }
 
@@ -323,7 +317,7 @@ jobs:
           if ($installerBinaries) { throw "Refusing to package a separate installer app: $($installerBinaries.FullName -join ', ')" }
 
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-desktop-payload.wxs'
-          python installer-packaging/windows/generate-payload-wxs.py `
+          cargo run --locked --release -p vpngate-installer -- generate-wix-payload `
             --payload-dir $stage --output $payloadWxs
           if ($LASTEXITCODE -ne 0) { throw 'Could not generate WiX Desktop payload authoring.' }
           $payloadText = Get-Content -LiteralPath $payloadWxs -Raw
@@ -369,14 +363,14 @@ jobs:
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           $productIconPath = (Resolve-Path -LiteralPath 'assets/vpngate.ico').Path
-          & 'installer-packaging/windows/validate-msi.ps1' `
-            -InstallerMsi $msi `
-            -WixPath $wix `
-            -PayloadWxsPath $payloadWxs `
-            -ProductVersion $productVersion `
-            -ProductIconPath $productIconPath `
-            -TempDirectory $env:RUNNER_TEMP `
-            -Architecture $msiArch
+          cargo run --locked --release -p vpngate-installer -- validate-msi `
+            --installer-msi $msi `
+            --wix-path $wix `
+            --payload-wxs-path $payloadWxs `
+            --product-version $productVersion `
+            --product-icon-path $productIconPath `
+            --temp-directory $env:RUNNER_TEMP `
+            --architecture $msiArch
 
       - name: Upload Windows MSI smoke-test diagnostics on failure
         if: failure()
@@ -448,7 +442,7 @@ jobs:
           cargo build --locked --release --package vpngate-cli --bin vpngate
           cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml --bin vpngate-gui
           target/release/vpngate --version
-          python3 installer-packaging/package_client.py \
+          cargo run --locked --release -p vpngate-installer -- package-client \
             --repository-root "$GITHUB_WORKSPACE" \
             --cli "$GITHUB_WORKSPACE/target/release/vpngate" \
             --gui "$GITHUB_WORKSPACE/crates/vpngate-gui/target/release/vpngate-gui" \
@@ -521,8 +515,14 @@ jobs:
           fi
 
           installer="$RUNNER_TEMP/vpngate-installer-linux-x64.AppImage"
-          sh installer-packaging/linux/create-appimage-installer.sh \
-            "$appdir" "$installer" "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
+          cargo build --locked --release --package vpngate-installer --bin vpngate-installer
+          cargo run --locked --release -p vpngate-installer -- package-app-image \
+            --repository-root "$GITHUB_WORKSPACE" \
+            --appdir "$appdir" \
+            --output "$installer" \
+            --linuxdeploy "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage" \
+            --installer-binary "$GITHUB_WORKSPACE/target/release/vpngate-installer" \
+            --version "$version"
           test -x "$installer"
           file "$installer" | grep -Fq 'ELF 64-bit'
           APPIMAGE_EXTRACT_AND_RUN=1 "$installer" --help
@@ -697,7 +697,7 @@ jobs:
           done
 
           client_archive="$RUNNER_TEMP/vpngate-client-macos-${{ matrix.arch }}.tar.gz"
-          python3 installer-packaging/package_client.py \
+          cargo run --locked --release -p vpngate-installer -- package-client \
             --repository-root "$GITHUB_WORKSPACE" \
             --cli "$GITHUB_WORKSPACE/$client_cli" \
             --gui "$GITHUB_WORKSPACE/$client_gui" \

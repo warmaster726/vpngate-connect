@@ -19,6 +19,68 @@ pub enum Action {
     Install(InstallArgs),
     Uninstall(UninstallArgs),
     Verify(VerifyArgs),
+    PackageClient(PackageClientArgs),
+    GenerateWixPayload(GenerateWixPayloadArgs),
+    PackageAppImage(PackageAppImageArgs),
+    ValidateMsi(ValidateMsiArgs),
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct PackageClientArgs {
+    #[arg(long)]
+    pub repository_root: PathBuf,
+    #[arg(long)]
+    pub cli: PathBuf,
+    #[arg(long)]
+    pub gui: PathBuf,
+    #[arg(long)]
+    pub target: String,
+    #[arg(long)]
+    pub version: String,
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct GenerateWixPayloadArgs {
+    #[arg(long)]
+    pub payload_dir: PathBuf,
+    #[arg(long)]
+    pub output: PathBuf,
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct PackageAppImageArgs {
+    #[arg(long)]
+    pub repository_root: PathBuf,
+    #[arg(long)]
+    pub appdir: PathBuf,
+    #[arg(long)]
+    pub output: PathBuf,
+    #[arg(long)]
+    pub linuxdeploy: PathBuf,
+    #[arg(long)]
+    pub installer_binary: PathBuf,
+    #[arg(long)]
+    pub version: String,
+}
+
+#[derive(Debug, Args, Clone)]
+pub struct ValidateMsiArgs {
+    #[arg(long)]
+    pub installer_msi: PathBuf,
+    #[arg(long)]
+    pub wix_path: PathBuf,
+    #[arg(long)]
+    pub payload_wxs_path: PathBuf,
+    #[arg(long)]
+    pub product_version: String,
+    #[arg(long)]
+    pub product_icon_path: PathBuf,
+    #[arg(long)]
+    pub temp_directory: PathBuf,
+    #[arg(long, value_parser = ["x64", "arm64"])]
+    pub architecture: String,
 }
 
 #[derive(Debug, Args, Clone)]

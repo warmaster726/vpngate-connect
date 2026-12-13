@@ -26,9 +26,7 @@ cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
 
 ## 3. Python Installer Authoring Tests
 ```powershell
-python -m py_compile installer-packaging/package_client.py installer-packaging/test_package_client.py installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
-python -m unittest discover -s installer-packaging -p "test_package_client.py"
-python -m unittest discover -s installer-packaging/windows -p "test_*.py"
+cargo test --locked -p vpngate-installer
 ```
 
 ## 4. Version Consistency Check
