@@ -1,24 +1,9 @@
 name: Validate and build platform installers
 
 on:
-  workflow_call:
-    inputs:
-      version:
-        description: Bare release version; must match the checked-in app manifests.
-        required: true
-        type: string
-      dry_run:
-        description: Build and validate, but do not create or replace a tag or release.
-        required: false
-        default: false
-        type: boolean
-      # Optional so existing callers keep working; when omitted the guard inspects the ref
-      # that triggered the run instead. Either way, only production refs are accepted.
-      requested_ref:
-        description: Branch or tag to build from. Must be the production branch or a release tag on it.
-        required: false
-        default: ''
-        type: string
+  push:
+    tags:
+      - '[0-9]+.[0-9]+.[0-9]+'
   workflow_dispatch:
     inputs:
       version:
@@ -67,7 +52,7 @@ jobs:
         id: guard
         shell: bash
         env:
-          REQUESTED_REF: ${{ inputs.requested_ref || inputs.source_ref }}
+          REQUESTED_REF: ${{ inputs.source_ref }}
           TRIGGER_REF: ${{ github.ref }}
         run: |
           set -euo pipefail
@@ -161,7 +146,7 @@ jobs:
 
       - name: Validate installer authoring inputs
         env:
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
         run: |
           python3 -m py_compile installer-packaging/package_client.py installer-packaging/test_package_client.py installer-packaging/windows/generate-payload-wxs.py installer-packaging/windows/test_generate_payload_wxs.py
           python3 -m unittest discover -s installer-packaging -p 'test_package_client.py'
@@ -863,7 +848,7 @@ jobs:
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
     concurrency:
-      group: vpngate-release-${{ inputs.version }}
+      group: vpngate-release-${{ inputs.version || github.ref_name }}
       cancel-in-progress: false
     permissions:
       contents: write
@@ -884,7 +869,7 @@ jobs:
       - name: Move version tag to validated source and publish release
         env:
           GH_TOKEN: ${{ github.token }}
-          RELEASE_VERSION: ${{ inputs.version }}
+          RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
         shell: bash
         run: |
           set -euo pipefail

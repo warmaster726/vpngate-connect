@@ -2,6 +2,9 @@
   "recommendations": [
     "rust-lang.rust-analyzer",
     "tamasfe.even-better-toml",
-    "vadimcn.vscode-lldb"
+    "vadimcn.vscode-lldb",
+    "ms-vscode.powershell",
+    "redhat.vscode-xml",
+    "github.vscode-github-actions"
   ]
 }
