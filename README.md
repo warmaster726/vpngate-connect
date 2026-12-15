@@ -38,7 +38,36 @@ Installer/package builds are a **production-only** action; every other branch is
 - **`build-installers.yml`** starts with a `production-guard` job that refuses to continue unless the run is either (a) a manual dispatch on `refs/heads/main`, or (b) a bare release tag (`X.Y.Z`) whose tag-triggered commit is on `main` history. Every later job checks out exactly the ref the guard approved, and publishing additionally requires the guard to pass. Both the manual `source_ref` and the reusable `requested_ref` inputs are resolved through the same guard, so naming another branch or tag cannot bypass it.
 - **`publish-release.yml`** only fires for bare version tags and forwards the tag to the reusable workflow, which re-verifies it against `main` history before building or publishing.
 
-To ship a release: merge the change into `main`, bump the version everywhere CI checks it, then push the matching tag (for example `0.5.6`).
+### Manually promote the desktop version
+
+For a release, choose the next bare `X.Y.Z` version (no `v` prefix or prerelease suffix) and update the same value in all four version sources checked by CI:
+
+1. `assets/desktop-version.txt`
+2. `Cargo.toml` → `[workspace.package].version`
+3. `crates/vpngate-gui/Cargo.toml` → `[package].version` (the GUI is a separate Cargo workspace)
+4. `crates/vpngate-core/src/update.rs` → `PRODUCT_VERSION`
+
+Use the appropriate SemVer increment (patch for compatible fixes, minor for compatible features, major for breaking changes). The CLI, core, and installer inherit their Cargo version from the root workspace manifest; do not edit their package manifests individually. Keep the version bare and identical in all four places: CI rejects mismatches and version suffixes.
+
+Refresh both lockfiles after changing the manifests, then validate the updated version and build/test the workspaces:
+
+```sh
+cargo check --workspace
+cargo check --manifest-path crates/vpngate-gui/Cargo.toml
+cargo fmt --manifest-path Cargo.toml --all -- --check
+cargo fmt --manifest-path crates/vpngate-gui/Cargo.toml --all -- --check
+cargo test --workspace --locked
+cargo test --manifest-path crates/vpngate-gui/Cargo.toml --locked
+```
+
+Commit the version bump, merge it into `main`, and only then create and push a matching bare version tag. For example, replace `X.Y.Z` below with the promoted version:
+
+```sh
+git tag X.Y.Z
+git push origin X.Y.Z
+```
+
+The release workflow verifies that the tag matches the checked-in version and points to `main` history before packaging or publishing. Do not tag a feature branch.
 
 ---
 
@@ -46,7 +75,7 @@ To ship a release: merge the change into `main`, bump the version everywhere CI 
 
 ### Download a platform installer
 
-Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.6`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
+Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.7`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
 
 Available installers:
 
@@ -86,7 +115,7 @@ cargo build --release --locked -p vpngate-cli --target x86_64-unknown-linux-gnu
 
 ## Native GUI and CLI Command Service
 
-Desktop 0.5.6 installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
+The desktop app installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
 
 - **VPN Gate Connect GUI** — run `vpngate-gui` for the eframe/egui interface on Linux, Windows 11, or macOS. It supports light/dark themes, connect, relay browsing, tools, status, diagnostics, watchdog, disconnect, and desktop update actions.
 - **CLI action service** — run `vpngate --help` for the retained command/subcommand and operational flag reference. With no command, `vpngate` prints help; it does not open a terminal dashboard, GTK/VTE host, or Windows Terminal window.
