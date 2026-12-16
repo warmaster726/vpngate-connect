@@ -154,15 +154,15 @@ jobs:
 
           config = tomllib.loads(Path('web/wrangler.toml').read_text())
           placement = config.get('placement', {})
-          if placement.get('region') != 'azure:eastasia' or 'mode' in placement:
-              raise SystemExit('Worker placement must use Region mode near Azure East Asia (Hong Kong).')
+          if placement.get('mode') != 'smart' or 'region' in placement:
+              raise SystemExit('Worker placement must use Smart Placement (mode = "smart").')
 
           observability = config.get('observability', {})
           logs = observability.get('logs', {})
-          if (observability.get('enabled') is not False
-                  or logs.get('enabled') is not False
-                  or logs.get('invocation_logs') is not False):
-              raise SystemExit('Cloudflare Worker observability and invocation logs must be disabled.')
+          if (observability.get('enabled') is not True
+                  or logs.get('enabled') is not True
+                  or logs.get('invocation_logs') is not True):
+              raise SystemExit('Cloudflare Worker observability and invocation logs must be enabled.')
           print('Cloudflare Worker placement and logging policy validated')
           PY
 
