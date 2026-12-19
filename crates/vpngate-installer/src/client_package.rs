@@ -472,14 +472,15 @@ mod tests {
 
     #[test]
     fn versioned_release_assets_use_the_desktop_version_tag() {
-        assert_eq!(client_version(), "0.5.6");
+        let version = client_version();
+        assert_eq!(version, "0.5.7");
         assert_eq!(
-            release_asset_url("0.5.6", "windows-x64").unwrap(),
-            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.6/vpngate-client-windows-x64.tar.gz"
+            release_asset_url(version, "windows-x64").unwrap(),
+            format!("https://github.com/warmaster726/vpngate-connect/releases/download/{version}/vpngate-client-windows-x64.tar.gz")
         );
         assert_eq!(
-            release_asset_url("0.5.6", "windows-arm64").unwrap(),
-            "https://github.com/warmaster726/vpngate-connect/releases/download/0.5.6/vpngate-client-windows-arm64.tar.gz"
+            release_asset_url(version, "windows-arm64").unwrap(),
+            format!("https://github.com/warmaster726/vpngate-connect/releases/download/{version}/vpngate-client-windows-arm64.tar.gz")
         );
         assert_eq!(
             release_asset_name("macos-arm64"),
