@@ -793,7 +793,7 @@
     var html = '<div class="hop-grid" aria-label="Parallel handshake slots">';
     for (var i = 0; i < hops.length; i++) {
       var h = hops[i];
-      var selectable = !h.lead && (h.status === "live" || h.status === "partial") && h.payload;
+      var selectable = (h.status === "live" || h.status === "partial") && !!h.payload;
       var cls = "hop-card " + (h.status || "testing");
       if (selectable) cls += " selectable";
       if (h.lead) cls += " head";
@@ -814,8 +814,8 @@
     }
     html += "</div>";
     html += '<div class="hop-hint">' + (hops.length > 1
-      ? ("Same card for all " + hops.length + " handshakes in this batch — lead included. Tap a LIVE card to use that listed slot and stop the scan.")
-      : "Single handshake in flight. Tap LIVE to use this listed slot and stop the scan.") + "</div>";
+      ? ("Same card for all " + hops.length + " handshakes in this batch — lead included. Select a LIVE or PARTIAL card to use that listed slot and stop the scan.")
+      : "Single handshake in flight. Select a LIVE or PARTIAL card to use this listed slot and stop the scan.") + "</div>";
     return html;
   }
 
@@ -942,11 +942,15 @@
     wrap.innerHTML = html;
     var hopGrid = wrap.querySelector(".hop-grid");
     if (hopGrid) {
-      hopGrid.addEventListener("click", function (e) {
+      function selectWalkCard(e) {
         var card = e.target.closest("[data-walk-ip]");
         if (!card || card.getAttribute("data-selectable") !== "1") return;
+        if (e.type === "keydown" && e.key !== "Enter" && e.key !== " ") return;
+        if (e.type === "keydown") e.preventDefault();
         adoptWalkHop(card.getAttribute("data-walk-ip"));
-      });
+      }
+      hopGrid.addEventListener("click", selectWalkCard);
+      hopGrid.addEventListener("keydown", selectWalkCard);
     }
     var vBtn = document.getElementById("btn-verify-now");
     if (vBtn) {
