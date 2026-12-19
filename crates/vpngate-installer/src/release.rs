@@ -2,7 +2,7 @@ use std::fs::{self, File};
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, bail, ensure};
+use anyhow::{Context, Result, ensure};
 use flate2::{Compression, GzBuilder};
 use sha1::{Digest, Sha1};
 use sha2::Sha256;
@@ -96,6 +96,63 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+fn validate_declared_version(repository_root: &Path, version: &str) -> Result<()> {
+    ensure!(
+        version
+            .chars()
+            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
+            && !version.starts_with('.')
+            && !version.ends_with('.')
+            && !version.contains(".."),
+        "invalid desktop version / release tag: {version}"
+    );
+    let declared = fs::read_to_string(repository_root.join("assets/desktop-version.txt"))
+        .context("could not read assets/desktop-version.txt")?
+        .trim()
+        .to_owned();
+    ensure!(
+        version == declared,
+        "requested version {version} does not match assets/desktop-version.txt ({declared})"
+    );
+    Ok(())
+}
+
+fn ensure_executable_regular_file(path: &Path, description: &str) -> Result<()> {
+    regular_file(path, description)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            fs::metadata(path)?.permissions().mode() & 0o111 != 0,
+            "{description} is not executable: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn find_installer_binary(directory: &Path) -> Result<Option<PathBuf>> {
+    for entry in fs::read_dir(directory)? {
+        let entry = entry?;
+        let path = entry.path();
+        let file_type = entry.file_type()?;
+        if file_type.is_symlink() {
+            continue;
+        }
+        if file_type.is_dir() {
+            if let Some(found) = find_installer_binary(&path)? {
+                return Ok(Some(found));
+            }
+        } else if file_type.is_file() {
+            let name = path.file_name().unwrap_or_default().to_string_lossy();
+            if matches!(name.as_ref(), "vpngate-installer" | "vpngate-installer-gui") {
+                return Ok(Some(path));
+            }
+        }
+    }
+    Ok(None)
+}
+
 pub fn package_client(options: &PackageClientArgs) -> Result<()> {
     let targets = [
         ("windows-x64", ".exe", "windows"),
@@ -109,27 +166,7 @@ pub fn package_client(options: &PackageClientArgs) -> Result<()> {
         .copied()
         .ok_or_else(|| anyhow::anyhow!("unsupported package target: {}", options.target))?;
 
-    ensure!(
-        options
-            .version
-            .chars()
-            .all(|character| character.is_ascii_alphanumeric() || matches!(character, '.' | '-'))
-            && !options.version.starts_with('.')
-            && !options.version.ends_with('.')
-            && !options.version.contains(".."),
-        "invalid desktop version / release tag: {}",
-        options.version
-    );
-    let declared = fs::read_to_string(options.repository_root.join("assets/desktop-version.txt"))
-        .context("could not read assets/desktop-version.txt")?
-        .trim()
-        .to_owned();
-    ensure!(
-        options.version == declared,
-        "requested version {} does not match assets/desktop-version.txt ({})",
-        options.version,
-        declared
-    );
+    validate_declared_version(&options.repository_root, &options.version)?;
 
     let temp = tempfile::Builder::new()
         .prefix("vpngate-client-package-")
@@ -496,11 +533,99 @@ pub fn generate_wix_payload(options: &GenerateWixPayloadArgs) -> Result<()> {
     Ok(())
 }
 
+pub(crate) fn archive_appdir(appdir: &Path, output_path: &Path) -> Result<()> {
+    let output = File::create(output_path)
+        .with_context(|| format!("could not create {}", output_path.display()))?;
+    let mut gzip = GzBuilder::new()
+        .mtime(0)
+        .write(BufWriter::new(output), Compression::default());
+    {
+        let mut archive = Builder::new(&mut gzip);
+        archive.follow_symlinks(false);
+        append_appdir_entries(&mut archive, appdir, Path::new(""))?;
+        archive.finish()?;
+    }
+    gzip.finish()?;
+    Ok(())
+}
+
+fn append_appdir_entries<W: std::io::Write>(
+    archive: &mut Builder<W>,
+    root: &Path,
+    relative_dir: &Path,
+) -> Result<()> {
+    let source_dir = root.join(relative_dir);
+    let mut entries = fs::read_dir(&source_dir)?.collect::<std::io::Result<Vec<_>>>()?;
+    entries.sort_by_key(|entry| entry.file_name());
+    for entry in entries {
+        let name = entry.file_name();
+        let path = entry.path();
+        let relative = relative_dir.join(&name);
+        let relative_posix = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        let metadata = fs::symlink_metadata(&path)?;
+        let file_type = metadata.file_type();
+        if file_type.is_symlink() {
+            let link_target = fs::read_link(&path)?;
+            let mut header = Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Symlink);
+            header.set_size(0);
+            header.set_mode(0o777);
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_cksum();
+            archive.append_link(&mut header, &relative_posix, link_target)?;
+        } else if file_type.is_dir() {
+            let mut header = Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o755);
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_cksum();
+            archive.append_data(&mut header, format!("{relative_posix}/"), std::io::empty())?;
+            append_appdir_entries(archive, root, &relative)?;
+        } else if file_type.is_file() {
+            let data = fs::read(&path)?;
+            #[cfg(unix)]
+            let mode = {
+                use std::os::unix::fs::PermissionsExt;
+                if metadata.permissions().mode() & 0o111 != 0 {
+                    0o755
+                } else {
+                    0o644
+                }
+            };
+            #[cfg(not(unix))]
+            let mode = 0o644;
+            let mut header = Header::new_gnu();
+            header.set_size(data.len() as u64);
+            header.set_mode(mode);
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_cksum();
+            archive.append_data(&mut header, &relative_posix, data.as_slice())?;
+        }
+    }
+    Ok(())
+}
+
 pub fn package_appimage(options: &PackageAppImageArgs) -> Result<()> {
     ensure!(
         cfg!(target_os = "linux"),
         "AppImage packaging is only supported on Linux"
     );
+    ensure!(
+        cfg!(target_arch = "x86_64"),
+        "the click-to-run Linux installer is built for x86_64"
+    );
+    validate_declared_version(&options.repository_root, &options.version)?;
     let appdir = options
         .appdir
         .canonicalize()
@@ -508,16 +633,15 @@ pub fn package_appimage(options: &PackageAppImageArgs) -> Result<()> {
     ensure!(appdir.is_dir(), "AppDir does not exist");
     for relative in ["AppRun", "usr/bin/vpngate", "usr/bin/vpngate-gui"] {
         let path = appdir.join(relative);
-        regular_file(&path, "AppDir input")?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            ensure!(
-                fs::metadata(&path)?.permissions().mode() & 0o111 != 0,
-                "AppDir input is not executable: {}",
-                path.display()
-            );
-        }
+        ensure_executable_regular_file(&path, "AppDir input")?;
+    }
+    let icon_source = appdir.join("usr/share/icons/hicolor/512x512/apps/vpngate-connect.png");
+    regular_file(&icon_source, "AppDir application icon")?;
+    if let Some(found) = find_installer_binary(&appdir)? {
+        anyhow::bail!(
+            "refusing to package a separate installer application: {}",
+            found.display()
+        );
     }
     ensure!(
         options
@@ -526,63 +650,45 @@ pub fn package_appimage(options: &PackageAppImageArgs) -> Result<()> {
             .is_some_and(|extension| extension == "AppImage"),
         "Linux installer output must use the .AppImage extension"
     );
-    regular_file(&options.linuxdeploy, "linuxdeploy executable")?;
-    regular_file(&options.installer_binary, "Rust installer executable")?;
+    ensure_executable_regular_file(&options.linuxdeploy, "linuxdeploy executable")?;
+    ensure_executable_regular_file(&options.installer_binary, "Rust installer executable")?;
 
-    if let Some(parent) = options.output.parent() {
-        fs::create_dir_all(parent)?;
-    }
+    let output_parent = options
+        .output
+        .parent()
+        .filter(|parent| !parent.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(output_parent)?;
+    let output_file_name = options
+        .output
+        .file_name()
+        .context("Linux installer output path is missing a file name")?;
+    let output_path = output_parent.canonicalize()?.join(output_file_name);
 
     let temp = tempfile::Builder::new()
         .prefix("vpngate-appimage-build-")
         .tempdir()
         .context("could not create AppImage staging directory")?;
-    let installer_appdir = temp.path().join("AppDir");
-    copy_tree(&appdir, &installer_appdir)?;
+    let payload = temp.path().join("payload.tar.gz");
+    archive_appdir(&appdir, &payload).context("could not archive the Desktop AppDir")?;
+    ensure!(
+        fs::metadata(&payload)?.len() > 0,
+        "embedded AppDir payload archive was empty"
+    );
 
+    let installer_appdir = temp.path().join("vpngate-connect-installer.AppDir");
     let share = installer_appdir.join("usr/share/vpngate-connect-installer");
     fs::create_dir_all(&share)?;
-    let payload = temp.path().join("payload.tar.gz");
-    package_client(&PackageClientArgs {
-        repository_root: options.repository_root.clone(),
-        cli: appdir.join("usr/bin/vpngate"),
-        gui: appdir.join("usr/bin/vpngate-gui"),
-        target: "linux-x64".to_owned(),
-        version: options.version.clone(),
-        output: payload.clone(),
-    })
-    .context("could not build the embedded Rust client package")?;
-    fs::copy(payload, share.join("payload.tar.gz"))?;
+    copy_regular_file(&payload, &share.join("payload.tar.gz"), false)?;
 
-    let installer = installer_appdir.join("usr/bin/vpngate-installer");
-    fs::copy(&options.installer_binary, &installer)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&installer, fs::Permissions::from_mode(0o755))?;
-    }
-
-    let app_run = installer_appdir.join("AppRun");
-    fs::write(
-        &app_run,
-        r#"#!/bin/sh
-set -eu
-appdir=${VPNGATE_APPDIR:-}
-case "$appdir" in /*) ;; *) exit 2 ;; esac
-payload=$appdir/usr/share/vpngate-connect-installer/payload.tar.gz
-installer=$appdir/usr/bin/vpngate-installer
-case " $* " in
-  *" --help "*) exec "$installer" --help ;;
-  *" --uninstall "*) exec "$installer" uninstall --yes --client-package "$payload" "$@" ;;
-esac
-exec "$installer" install --yes --client-package "$payload" "$@"
-"#,
+    let installer_icon =
+        installer_appdir.join("usr/share/icons/hicolor/512x512/apps/vpngate-connect.png");
+    copy_regular_file(&icon_source, &installer_icon, false)?;
+    copy_regular_file(
+        &options.installer_binary,
+        &installer_appdir.join("AppRun"),
+        true,
     )?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&app_run, fs::Permissions::from_mode(0o755))?;
-    }
 
     let desktop = installer_appdir.join("usr/share/applications/vpngate-connect-installer.desktop");
     fs::create_dir_all(desktop.parent().unwrap_or(&installer_appdir))?;
@@ -590,7 +696,11 @@ exec "$installer" install --yes --client-package "$payload" "$@"
         &desktop,
         "[Desktop Entry]\nType=Application\nName=VPN Gate Connect Installer\nComment=Install, upgrade, or remove VPN Gate Connect\nExec=AppRun\nIcon=vpngate-connect\nTerminal=false\nCategories=Network;\nStartupNotify=true\n",
     )?;
-    let icon = installer_appdir.join("usr/share/icons/hicolor/512x512/apps/vpngate-connect.png");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&desktop, fs::Permissions::from_mode(0o644))?;
+    }
 
     let image_temp = temp.path().join("vpngate-installer-linux-x64.AppImage");
     let mut command = std::process::Command::new(&options.linuxdeploy);
@@ -603,7 +713,7 @@ exec "$installer" install --yes --client-package "$payload" "$@"
         .arg("--desktop-file")
         .arg(&desktop)
         .arg("--icon-file")
-        .arg(&icon)
+        .arg(&installer_icon)
         .arg("--output")
         .arg("appimage");
     let status = command.status().context("could not start linuxdeploy")?;
@@ -612,38 +722,32 @@ exec "$installer" install --yes --client-package "$payload" "$@"
         "linuxdeploy failed with exit code {status}"
     );
     ensure!(
-        image_temp.is_file(),
+        image_temp.is_file() && fs::metadata(&image_temp)?.len() > 0,
         "linuxdeploy did not create the AppImage"
     );
-    fs::copy(image_temp, &options.output)?;
+    fs::copy(&image_temp, &output_path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&options.output, fs::Permissions::from_mode(0o755))?;
+        fs::set_permissions(&output_path, fs::Permissions::from_mode(0o755))?;
     }
-    ensure!(options.output.is_file(), "AppImage output was not created");
+    ensure!(output_path.is_file(), "AppImage output was not created");
+
+    let help_status = std::process::Command::new(&output_path)
+        .env("APPIMAGE_EXTRACT_AND_RUN", "1")
+        .arg("--help")
+        .stdout(std::process::Stdio::null())
+        .status()
+        .context("could not run AppImage help smoke test")?;
+    ensure!(
+        help_status.success(),
+        "generated .AppImage failed its installer help smoke test: {help_status}"
+    );
+
     println!(
         "[ok] Created Linux AppImage installer: {}",
-        options.output.display()
+        output_path.display()
     );
-    Ok(())
-}
-
-fn copy_tree(source: &Path, destination: &Path) -> Result<()> {
-    fs::create_dir_all(destination)?;
-    for entry in fs::read_dir(source)? {
-        let entry = entry?;
-        let source_path = entry.path();
-        let destination_path = destination.join(entry.file_name());
-        let metadata = entry.metadata()?;
-        if metadata.is_dir() {
-            copy_tree(&source_path, &destination_path)?;
-        } else if metadata.is_file() {
-            fs::copy(source_path, &destination_path)?;
-        } else {
-            bail!("unsupported AppDir entry: {}", destination_path.display());
-        }
-    }
     Ok(())
 }
 
@@ -651,7 +755,7 @@ pub fn validate_msi(options: &ValidateMsiArgs) -> Result<()> {
     #[cfg(not(windows))]
     {
         let _ = options;
-        bail!("MSI validation is only supported on Windows")
+        anyhow::bail!("MSI validation is only supported on Windows")
     }
     #[cfg(windows)]
     {
@@ -841,5 +945,24 @@ mod tests {
         .expect("package client");
         assert!(output.is_file());
         assert!(fs::metadata(output).expect("metadata").len() > 0);
+    }
+
+    #[test]
+    fn find_installer_binary_rejects_regular_files_and_ignores_symlinks() {
+        let temp = tempfile::tempdir().expect("temp directory");
+        let bin_dir = temp.path().join("usr/bin");
+        fs::create_dir_all(&bin_dir).expect("create bin dir");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(bin_dir.join("missing"), bin_dir.join("vpngate-installer"))
+            .expect("create symlink");
+        assert!(find_installer_binary(temp.path()).expect("scan").is_none());
+        #[cfg(unix)]
+        fs::remove_file(bin_dir.join("vpngate-installer")).expect("remove symlink");
+        let helper = bin_dir.join("vpngate-installer");
+        fs::write(&helper, b"helper").expect("write helper");
+        assert_eq!(
+            find_installer_binary(temp.path()).expect("scan"),
+            Some(helper)
+        );
     }
 }

@@ -1,3 +1,5 @@
+#[cfg(target_os = "linux")]
+mod appimage_installer;
 mod cli;
 mod client_package;
 mod gui;
@@ -15,6 +17,10 @@ use std::process::ExitCode;
 
 pub fn run() -> ExitCode {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    #[cfg(target_os = "linux")]
+    if appimage_installer::should_dispatch(&args) {
+        return appimage_installer::run(&args);
+    }
     if args.len() == 1 {
         launch_gui();
         return match gui::launch() {

@@ -6,6 +6,7 @@ license.workspace = true
 repository.workspace = true
 authors.workspace = true
 description = "Rust installer and maintenance GUI for VPN Gate Connect"
+default-run = "vpngate-installer"
 publish = false
 
 [[bin]]

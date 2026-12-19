@@ -129,6 +129,8 @@ jobs:
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Check Rust formatting across both Cargo workspaces
         run: |
@@ -147,52 +149,7 @@ jobs:
       - name: Validate installer authoring inputs
         env:
           RELEASE_VERSION: ${{ inputs.version || github.ref_name }}
-        run: |
-          python3 - <<'PY'
-          from pathlib import Path
-          import os
-          import re
-          import tomllib
-          requested = os.environ['RELEASE_VERSION'].strip()
-          if not re.fullmatch(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)', requested):
-              raise SystemExit(f'release version must be bare X.Y.Z (without a leading v): {requested!r}')
-          version = Path('assets/desktop-version.txt').read_text().strip()
-          cargo = tomllib.loads(Path('Cargo.toml').read_text())['workspace']['package']['version']
-          gui = tomllib.loads(Path('crates/vpngate-gui/Cargo.toml').read_text())['package']['version']
-          core_source = Path('crates/vpngate-core/src/update.rs').read_text()
-          core_match = re.search(r'pub const PRODUCT_VERSION: &str = "([^"]+)";', core_source)
-          core = core_match.group(1) if core_match else None
-          if version != cargo or version != gui or version != core:
-              raise SystemExit(
-                  f'desktop/app version metadata differ: desktop={version}, workspace={cargo}, '
-                  f'gui={gui}, core={core}'
-              )
-          if requested != version:
-              raise SystemExit(
-                  f'workflow version {requested} must match checked-in desktop/Cargo version {version}; '
-                  'update the manifests in the selected commit first'
-              )
-          if os.environ.get('GITHUB_REF_TYPE') == 'tag' and os.environ.get('GITHUB_REF_NAME') != requested:
-              raise SystemExit(f'release tag {os.environ.get("GITHUB_REF_NAME")} must equal workflow version {requested}')
-          print(f'workflow version, desktop/Cargo manifests, core product version, and release ref verified: {requested}')
-          PY
-          python3 - <<'PY'
-          import xml.etree.ElementTree as ET
-          root = ET.parse('installer-packaging/windows/VpngateConnect.wxs').getroot()
-          wix = '{http://wixtoolset.org/schemas/v4/wxs}'
-          package = root.find(f'{wix}Package')
-          if package is None or package.get('Name') != 'VPN Gate Connect':
-              raise SystemExit('WiX package must install the VPN Gate Connect Desktop app.')
-          shortcut = root.find(f'.//{wix}Shortcut[@Id="DesktopGuiShortcut"]')
-          if shortcut is None or shortcut.get('Target') != '[#GuiExecutable]':
-              raise SystemExit('WiX Start Menu shortcut must launch the prebuilt Desktop GUI.')
-          feature = root.find(f'.//{wix}Feature[@Id="MainFeature"]')
-          if feature is None or feature.find(f'{wix}ComponentGroupRef[@Id="DesktopPayloadComponents"]') is None:
-              raise SystemExit('WiX MainFeature must include the direct Desktop payload.')
-          if root.find(f'.//{wix}CustomAction') is not None:
-              raise SystemExit('WiX must not install a separate helper or run download custom actions.')
-          print('WiX source XML, direct Desktop payload, and GUI shortcut validated')
-          PY
+        run: node .github/scripts/validate-workflows.mjs
 
   windows:
     needs: validate
@@ -216,15 +173,10 @@ jobs:
         with:
           ref: ${{ needs.production-guard.outputs.checkout_ref }}
 
-      - name: Set up Python for WiX payload authoring
-        uses: actions/setup-python@v6
-        with:
-          python-version: '3.x'
-          architecture: ${{ matrix.arch }}
-
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
         with:
+          components: rustfmt
           targets: ${{ matrix.rust_target }}
 
       - name: Verify native runner and Rust target architecture
@@ -279,7 +231,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Desktop CLI --version smoke test failed.' }
 
           $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
-          cargo run --locked --release -p vpngate-installer -- package-client `
+          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- package-client `
             --repository-root $PWD.Path `
             --cli $clientCli `
             --gui $clientGui `
@@ -317,7 +269,7 @@ jobs:
           if ($installerBinaries) { throw "Refusing to package a separate installer app: $($installerBinaries.FullName -join ', ')" }
 
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-desktop-payload.wxs'
-          cargo run --locked --release -p vpngate-installer -- generate-wix-payload `
+          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- generate-wix-payload `
             --payload-dir $stage --output $payloadWxs
           if ($LASTEXITCODE -ne 0) { throw 'Could not generate WiX Desktop payload authoring.' }
           $payloadText = Get-Content -LiteralPath $payloadWxs -Raw
@@ -330,10 +282,12 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $msiArch = '${{ matrix.wix_arch }}'
-          # WiX 7 adds a mandatory EULA acceptance; keep the MSI toolchain on WiX 6.
-          dotnet tool install --global wix --version '6.*'
-          if ($LASTEXITCODE -ne 0) { throw 'Could not install the latest WiX 6.x Toolset.' }
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
+          if (-not (Test-Path -LiteralPath $wix)) {
+            # WiX 7 adds a mandatory EULA acceptance; keep the MSI toolchain on WiX 6.
+            dotnet tool install --global wix --version '6.*'
+            if ($LASTEXITCODE -ne 0) { throw 'Could not install the latest WiX 6.x Toolset.' }
+          }
           if (-not (Test-Path -LiteralPath $wix)) { throw "Missing WiX executable: $wix" }
 
           $msi = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-${{ matrix.arch }}.msi"
@@ -363,7 +317,7 @@ jobs:
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           $productIconPath = (Resolve-Path -LiteralPath 'assets/vpngate.ico').Path
-          cargo run --locked --release -p vpngate-installer -- validate-msi `
+          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- validate-msi `
             --installer-msi $msi `
             --wix-path $wix `
             --payload-wxs-path $payloadWxs `
@@ -371,6 +325,7 @@ jobs:
             --product-icon-path $productIconPath `
             --temp-directory $env:RUNNER_TEMP `
             --architecture $msiArch
+          if ($LASTEXITCODE -ne 0) { throw "MSI validation and smoke test failed with exit code $LASTEXITCODE" }
 
       - name: Upload Windows MSI smoke-test diagnostics on failure
         if: failure()
@@ -425,6 +380,8 @@ jobs:
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Check Rust formatting
         run: cargo fmt --package vpngate-installer -- --check
@@ -442,7 +399,7 @@ jobs:
           cargo build --locked --release --package vpngate-cli --bin vpngate
           cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml --bin vpngate-gui
           target/release/vpngate --version
-          cargo run --locked --release -p vpngate-installer -- package-client \
+          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- package-client \
             --repository-root "$GITHUB_WORKSPACE" \
             --cli "$GITHUB_WORKSPACE/target/release/vpngate" \
             --gui "$GITHUB_WORKSPACE/crates/vpngate-gui/target/release/vpngate-gui" \
@@ -454,6 +411,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          version="$(tr -d '\r\n' < assets/desktop-version.txt)"
           appdir="$RUNNER_TEMP/vpngate-connect-linux-x64.AppDir"
           mkdir -p "$appdir/usr/bin" \
             "$appdir/usr/share/applications" \
@@ -477,7 +435,7 @@ jobs:
           EOF
           desktop-file-validate "$appdir/usr/share/applications/vpngate-connect.desktop"
 
-          curl --fail --location --retry 3 \
+          curl --fail --location --retry 3 --retry-all-errors --connect-timeout 30 --max-time 300 \
             https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage \
             --output "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
           chmod +x "$RUNNER_TEMP/linuxdeploy-x86_64.AppImage"
@@ -516,7 +474,7 @@ jobs:
 
           installer="$RUNNER_TEMP/vpngate-installer-linux-x64.AppImage"
           cargo build --locked --release --package vpngate-installer --bin vpngate-installer
-          cargo run --locked --release -p vpngate-installer -- package-app-image \
+          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- package-app-image \
             --repository-root "$GITHUB_WORKSPACE" \
             --appdir "$appdir" \
             --output "$installer" \
@@ -557,26 +515,26 @@ jobs:
           dialog_bin="$RUNNER_TEMP/vpngate-linux-dialog-mock"
           mkdir -p "$gui_home" "$dialog_bin"
           cat > "$dialog_bin/zenity" <<'EOF'
-          #!/usr/bin/env bash
-          set -euo pipefail
-          printf '%s\n' "$*" >> "$ZENITY_LOG"
-          case "${1:-}" in
-            --question)
-              count=0
-              [[ ! -f "$ZENITY_COUNT" ]] || count="$(cat "$ZENITY_COUNT")"
-              count=$((count + 1))
-              printf '%s\n' "$count" > "$ZENITY_COUNT"
-              answer="$(sed -n "${count}p" "$ZENITY_ANSWERS")"
-              [[ "$answer" == yes ]]
-              ;;
-            --progress)
-              cat >/dev/null
-              ;;
-            --info|--error)
-              :
-              ;;
-            *) exit 2 ;;
-          esac
+          #!/usr/bin/env node
+          const fs = require("node:fs");
+          const args = process.argv.slice(2);
+          fs.appendFileSync(process.env.ZENITY_LOG, `${args.join(" ")}\n`);
+          const action = args[0] ?? "";
+          if (action === "--question") {
+            const countFile = process.env.ZENITY_COUNT;
+            const prev = fs.existsSync(countFile) ? Number(fs.readFileSync(countFile, "utf8").trim()) : 0;
+            const next = prev + 1;
+            fs.writeFileSync(countFile, `${next}\n`);
+            const answers = fs.readFileSync(process.env.ZENITY_ANSWERS, "utf8").trim().split(/\r?\n/);
+            process.exit(answers[prev] === "yes" ? 0 : 1);
+          } else if (action === "--progress") {
+            process.stdin.resume();
+            process.stdin.on("end", () => process.exit(0));
+          } else if (action === "--info" || action === "--error") {
+            process.exit(0);
+          } else {
+            process.exit(2);
+          }
           EOF
           chmod 0755 "$dialog_bin/zenity"
           gui_desktop_file="$gui_home/.local/share/applications/vpngate-connect.desktop"
@@ -616,6 +574,17 @@ jobs:
           test ! -e "$gui_desktop_file"
           grep -Fq 'Uninstall VPN Gate Connect' "$RUNNER_TEMP/linux-gui-dialogs.log"
 
+      - name: Upload Linux AppImage smoke-test diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-installer-linux-x64-smoke-diagnostics
+          path: |
+            ${{ runner.temp }}/linux-appimage-*.log
+            ${{ runner.temp }}/linux-gui-*.log
+          if-no-files-found: ignore
+          retention-days: 14
+
       - name: Upload Linux AppImage without an outer artifact ZIP
         uses: actions/upload-artifact@v7
         with:
@@ -653,6 +622,8 @@ jobs:
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
 
       - name: Check Rust formatting
         run: cargo fmt --package vpngate-installer -- --check
@@ -697,7 +668,7 @@ jobs:
           done
 
           client_archive="$RUNNER_TEMP/vpngate-client-macos-${{ matrix.arch }}.tar.gz"
-          cargo run --locked --release -p vpngate-installer -- package-client \
+          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- package-client \
             --repository-root "$GITHUB_WORKSPACE" \
             --cli "$GITHUB_WORKSPACE/$client_cli" \
             --gui "$GITHUB_WORKSPACE/$client_gui" \
@@ -843,7 +814,7 @@ jobs:
   publish-release:
     # Publishing is production-only: the guard approved a production ref, and every platform
     # gate passed. Non-production runs never reach this job.
-    if: ${{ !inputs.dry_run && needs.production-guard.result == 'success' }}
+    if: ${{ success() && !inputs.dry_run && needs.production-guard.result == 'success' }}
     needs: [production-guard, validate, windows, linux-x64, macos]
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
@@ -899,13 +870,19 @@ jobs:
           done
           # Only after every platform validation and asset check succeeds, make
           # the version tag identify the exact source used to build these assets.
-          echo "Force-updating release tag $tag to validated source $GITHUB_SHA."
-          git tag --force "$tag" "$GITHUB_SHA"
+          checked_in_version="$(tr -d '\r\n' < assets/desktop-version.txt)"
+          if [[ "$checked_in_version" != "$tag" ]]; then
+            echo "::error::Release tag $tag does not match checked-in desktop version $checked_in_version."
+            exit 1
+          fi
+          validated_sha="$(git rev-parse HEAD)"
+          echo "Force-updating release tag $tag to validated source $validated_sha."
+          git tag --force "$tag" "$validated_sha"
           git push --force origin "refs/tags/$tag:refs/tags/$tag"
           git fetch --force --no-tags origin "refs/tags/$tag:refs/tags/$tag"
           tag_commit="$(git rev-parse "${tag}^{commit}")"
-          if [[ "$tag_commit" != "$GITHUB_SHA" ]]; then
-            echo "::error::Tag $tag points to $tag_commit after update, expected $GITHUB_SHA."
+          if [[ "$tag_commit" != "$validated_sha" ]]; then
+            echo "::error::Tag $tag points to $tag_commit after update, expected $validated_sha."
             exit 1
           fi
 
