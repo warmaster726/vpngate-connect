@@ -117,22 +117,23 @@ fn validate_declared_version(repository_root: &Path, version: &str) -> Result<()
     Ok(())
 }
 
-fn ensure_executable_file_or_symlink(path: &Path, description: &str) -> Result<()> {
-    let metadata = fs::metadata(path)
-        .with_context(|| format!("{description} is missing: {}", path.display()))?;
-    ensure!(
-        metadata.is_file(),
-        "{description} is not a file: {}",
-        path.display()
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
+// linuxdeploy normally creates AppRun as a relative symlink to the GUI. Keep that
+// layout intact: copying the GUI to AppRun would move it away from the CLI it launches.
+pub(crate) fn validate_appdir_apprun(appdir: &Path) -> Result<()> {
+    let path = appdir.join("AppRun");
+    let metadata = fs::symlink_metadata(&path)
+        .with_context(|| format!("AppDir AppRun is missing: {}", path.display()))?;
+    if metadata.file_type().is_symlink() {
+        let target = fs::read_link(&path)?;
         ensure!(
-            metadata.permissions().mode() & 0o111 != 0,
-            "{description} is not executable: {}",
-            path.display()
+            target == Path::new("usr/bin/vpngate-gui"),
+            "AppDir AppRun must link to the bundled GUI: {} -> {}",
+            path.display(),
+            target.display()
         );
+        ensure_executable_regular_file(&appdir.join(&target), "AppDir GUI")?;
+    } else {
+        ensure_executable_regular_file(&path, "AppDir AppRun")?;
     }
     Ok(())
 }
@@ -651,7 +652,7 @@ pub fn package_appimage(options: &PackageAppImageArgs) -> Result<()> {
         .canonicalize()
         .context("AppDir does not exist")?;
     ensure!(appdir.is_dir(), "AppDir does not exist");
-    ensure_executable_file_or_symlink(&appdir.join("AppRun"), "AppDir input")?;
+    validate_appdir_apprun(&appdir)?;
     for relative in ["usr/bin/vpngate", "usr/bin/vpngate-gui"] {
         let path = appdir.join(relative);
         ensure_executable_regular_file(&path, "AppDir input")?;
@@ -966,6 +967,113 @@ mod tests {
         .expect("package client");
         assert!(output.is_file());
         assert!(fs::metadata(output).expect("metadata").len() > 0);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn appdir_apprun_accepts_only_the_bundled_gui_symlink_or_a_regular_launcher() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = tempfile::tempdir().expect("temp directory");
+        let appdir = temp.path();
+        let gui = appdir.join("usr/bin/vpngate-gui");
+        fs::create_dir_all(gui.parent().unwrap()).expect("create bin directory");
+        fs::write(&gui, b"#!/bin/sh\nexit 0\n").expect("write GUI");
+        fs::set_permissions(&gui, fs::Permissions::from_mode(0o755)).expect("chmod GUI");
+        let apprun = appdir.join("AppRun");
+
+        symlink("usr/bin/vpngate-gui", &apprun).expect("link AppRun");
+        validate_appdir_apprun(appdir).expect("accept linuxdeploy AppRun");
+        fs::set_permissions(&gui, fs::Permissions::from_mode(0o644)).expect("chmod GUI");
+        assert!(validate_appdir_apprun(appdir).is_err());
+        fs::set_permissions(&gui, fs::Permissions::from_mode(0o755)).expect("chmod GUI");
+        fs::remove_file(&apprun).expect("remove AppRun");
+        for target in [
+            "/bin/sh",
+            "../outside",
+            "usr/bin/missing",
+            "usr/bin/vpngate",
+        ] {
+            symlink(target, &apprun).expect("link invalid AppRun");
+            assert!(validate_appdir_apprun(appdir).is_err(), "accepted {target}");
+            fs::remove_file(&apprun).expect("remove invalid AppRun");
+        }
+        fs::remove_file(&gui).expect("remove GUI");
+        symlink("missing", &gui).expect("link missing GUI");
+        symlink("usr/bin/vpngate-gui", &apprun).expect("link AppRun");
+        assert!(validate_appdir_apprun(appdir).is_err());
+        fs::remove_file(&apprun).expect("remove AppRun");
+        fs::write(&apprun, b"#!/bin/sh\nexit 0\n").expect("write regular AppRun");
+        fs::set_permissions(&apprun, fs::Permissions::from_mode(0o755)).expect("chmod AppRun");
+        validate_appdir_apprun(appdir).expect("accept regular launcher");
+    }
+
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    #[test]
+    fn package_appimage_accepts_linuxdeploy_apprun_symlink() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = tempfile::tempdir().expect("temp directory");
+        let appdir = temp.path().join("desktop.AppDir");
+        fs::create_dir_all(appdir.join("usr/bin")).expect("create bin directory");
+        let icon = appdir.join("usr/share/icons/hicolor/512x512/apps/vpngate-connect.png");
+        fs::create_dir_all(icon.parent().unwrap()).expect("create icon directory");
+        fs::write(&icon, b"icon").expect("write icon");
+        for name in ["vpngate", "vpngate-gui"] {
+            let binary = appdir.join("usr/bin").join(name);
+            fs::write(&binary, b"#!/bin/sh\nexit 0\n").expect("write binary");
+            fs::set_permissions(binary, fs::Permissions::from_mode(0o755)).expect("chmod binary");
+        }
+        symlink("usr/bin/vpngate-gui", appdir.join("AppRun")).expect("link AppRun");
+
+        // Simulate linuxdeploy: save the staged payload and produce an executable image.
+        let linuxdeploy = temp.path().join("linuxdeploy");
+        fs::write(
+            &linuxdeploy,
+            b"#!/bin/sh\nset -eu\ncp \"$2/usr/share/vpngate-connect-installer/payload.tar.gz\" \"$(dirname \"$0\")/payload.tar.gz\"\nprintf '#!/bin/sh\\nexit 0\\n' > \"$LDAI_OUTPUT\"\nchmod +x \"$LDAI_OUTPUT\"\n",
+        )
+        .expect("write fake linuxdeploy");
+        fs::set_permissions(&linuxdeploy, fs::Permissions::from_mode(0o755))
+            .expect("chmod linuxdeploy");
+        let installer = temp.path().join("installer");
+        fs::write(&installer, b"installer").expect("write installer");
+        fs::set_permissions(&installer, fs::Permissions::from_mode(0o755))
+            .expect("chmod installer");
+        let repository = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .canonicalize()
+            .expect("repository root");
+        let version = fs::read_to_string(repository.join("assets/desktop-version.txt"))
+            .expect("read version")
+            .trim()
+            .to_owned();
+        let output = temp.path().join("installer.AppImage");
+        package_appimage(&PackageAppImageArgs {
+            repository_root: repository,
+            appdir,
+            output: output.clone(),
+            linuxdeploy,
+            installer_binary: installer,
+            version,
+        })
+        .expect("package AppImage");
+        assert!(output.is_file());
+
+        let payload = File::open(temp.path().join("payload.tar.gz")).expect("open payload");
+        let mut archive = tar::Archive::new(flate2::read::GzDecoder::new(payload));
+        let mut found = false;
+        for entry in archive.entries().expect("archive entries") {
+            let entry = entry.expect("archive entry");
+            if entry.path().expect("entry path").as_ref() == Path::new("AppRun") {
+                assert!(entry.header().entry_type().is_symlink());
+                assert_eq!(
+                    entry.link_name().expect("link target").as_deref(),
+                    Some(Path::new("usr/bin/vpngate-gui"))
+                );
+                found = true;
+            }
+        }
+        assert!(found, "payload must include AppRun");
     }
 
     #[test]

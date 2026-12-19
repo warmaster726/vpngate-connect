@@ -546,7 +546,9 @@ fn validate_symlink_target(entry_rel: &Path, target: &Path) -> Result<()> {
 }
 
 fn verify_unpacked_appdir(root: &Path) -> Result<()> {
-    for relative in ["AppRun", "usr/bin/vpngate", "usr/bin/vpngate-gui"] {
+    crate::release::validate_appdir_apprun(root)
+        .context("The embedded Desktop payload has an invalid AppRun")?;
+    for relative in ["usr/bin/vpngate", "usr/bin/vpngate-gui"] {
         let path = root.join(relative);
         let metadata = fs::symlink_metadata(&path)
             .with_context(|| format!("The embedded Desktop payload is incomplete: {relative}"))?;
@@ -1057,11 +1059,13 @@ mod tests {
         fs::create_dir_all(appdir.join("usr/lib")).expect("create lib");
         fs::create_dir_all(appdir.join("usr/share/icons/hicolor/512x512/apps"))
             .expect("create icon dir");
-        for rel in ["AppRun", "usr/bin/vpngate", "usr/bin/vpngate-gui"] {
+        for rel in ["usr/bin/vpngate", "usr/bin/vpngate-gui"] {
             let path = appdir.join(rel);
             fs::write(&path, b"#!/bin/sh\nexit 0\n").expect("write bin");
             fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).expect("chmod");
         }
+        std::os::unix::fs::symlink("usr/bin/vpngate-gui", appdir.join("AppRun"))
+            .expect("symlink AppRun");
         fs::write(appdir.join("usr/lib/libsample.so.1"), b"so").expect("write lib");
         std::os::unix::fs::symlink("libsample.so.1", appdir.join("usr/lib/libsample.so"))
             .expect("symlink lib");
@@ -1132,6 +1136,13 @@ mod tests {
 
         install_from_payload(&payload, &install_dir, &desktop_dir, &desktop_file).expect("install");
         assert!(install_dir.join("AppRun").is_file());
+        assert!(is_symlink(&install_dir.join("AppRun")));
+        assert!(
+            Command::new(install_dir.join("AppRun"))
+                .status()
+                .expect("launch AppRun")
+                .success()
+        );
         assert!(install_dir.join("usr/bin/vpngate").is_file());
         assert!(install_dir.join("usr/bin/vpngate-gui").is_file());
         assert!(is_symlink(&install_dir.join("usr/lib/libsample.so")));

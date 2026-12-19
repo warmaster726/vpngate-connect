@@ -204,7 +204,7 @@ jobs:
       - name: Run installer tests
         shell: pwsh
         run: |
-          cargo test --locked -p vpngate-installer
+          cargo test --locked --release --target ${{ matrix.rust_target }} -p vpngate-installer
           if ($LASTEXITCODE -ne 0) { throw 'Installer tests failed.' }
 
       - name: Build Windows client binaries and standalone archive
@@ -231,7 +231,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Desktop CLI --version smoke test failed.' }
 
           $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
-          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- package-client `
+          cargo run --locked --release --target $target -p vpngate-installer --bin vpngate-installer -- package-client `
             --repository-root $PWD.Path `
             --cli $clientCli `
             --gui $clientGui `
@@ -269,7 +269,7 @@ jobs:
           if ($installerBinaries) { throw "Refusing to package a separate installer app: $($installerBinaries.FullName -join ', ')" }
 
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-desktop-payload.wxs'
-          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- generate-wix-payload `
+          cargo run --locked --release --target $target -p vpngate-installer --bin vpngate-installer -- generate-wix-payload `
             --payload-dir $stage --output $payloadWxs
           if ($LASTEXITCODE -ne 0) { throw 'Could not generate WiX Desktop payload authoring.' }
           $payloadText = Get-Content -LiteralPath $payloadWxs -Raw
@@ -311,13 +311,14 @@ jobs:
         run: |
           $ErrorActionPreference = 'Stop'
           $arch = '${{ matrix.arch }}'
+          $target = '${{ matrix.rust_target }}'
           $msiArch = '${{ matrix.wix_arch }}'
           $msi = Join-Path $env:RUNNER_TEMP "vpngate-installer-windows-$arch.msi"
           $payloadWxs = Join-Path $env:RUNNER_TEMP 'vpngate-desktop-payload.wxs'
           $wix = Join-Path $env:USERPROFILE '.dotnet/tools/wix.exe'
           $productVersion = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
           $productIconPath = (Resolve-Path -LiteralPath 'assets/vpngate.ico').Path
-          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- validate-msi `
+          cargo run --locked --release --target $target -p vpngate-installer --bin vpngate-installer -- validate-msi `
             --installer-msi $msi `
             --wix-path $wix `
             --payload-wxs-path $payloadWxs `
@@ -388,8 +389,8 @@ jobs:
 
       - name: Run installer and GUI tests
         run: |
-          CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer
-          CARGO_BUILD_JOBS=1 cargo test --locked --manifest-path crates/vpngate-gui/Cargo.toml
+          CARGO_BUILD_JOBS=1 cargo test --locked --release -p vpngate-installer
+          CARGO_BUILD_JOBS=1 cargo test --locked --release --manifest-path crates/vpngate-gui/Cargo.toml
 
       - name: Build Linux client binaries and standalone archive
         shell: bash
@@ -629,7 +630,7 @@ jobs:
         run: cargo fmt --package vpngate-installer -- --check
 
       - name: Run installer tests
-        run: cargo test --locked -p vpngate-installer
+        run: cargo test --locked --release --target aarch64-apple-darwin -p vpngate-installer
 
       - name: Verify native runner architecture
         shell: bash
@@ -668,7 +669,7 @@ jobs:
           done
 
           client_archive="$RUNNER_TEMP/vpngate-client-macos-${{ matrix.arch }}.tar.gz"
-          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- package-client \
+          cargo run --locked --release --target "$target" -p vpngate-installer --bin vpngate-installer -- package-client \
             --repository-root "$GITHUB_WORKSPACE" \
             --cli "$GITHUB_WORKSPACE/$client_cli" \
             --gui "$GITHUB_WORKSPACE/$client_gui" \

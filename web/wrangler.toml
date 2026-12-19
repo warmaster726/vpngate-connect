@@ -20,8 +20,10 @@ mode = "smart"
 [cache]
 enabled = true
 
+# CI supplies the validated web/build artifact and must fail rather than rebuild if it is absent.
+# Local deployments keep the normal worker-build path.
 [build]
-command = "if ! command -v rustc >/dev/null 2>&1; then curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y; fi; . \"$HOME/.cargo/env\"; rustup target add wasm32-unknown-unknown; cargo install -q worker-build@^0.8; worker-build --release"
+command = "if [ \"${VPNGATE_USE_PREBUILT_WORKER:-}\" = 1 ]; then test -s build/index.js || { echo 'Validated Worker build is missing' >&2; exit 1; }; else if ! command -v rustc >/dev/null 2>&1; then curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y; fi; . \"$HOME/.cargo/env\"; rustup target add wasm32-unknown-unknown; cargo install -q worker-build@^0.8; worker-build --release; fi"
 
 [observability]
 enabled = true

@@ -72,7 +72,9 @@ jobs:
         run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
 
       - name: Validate workflows, versions, Cargo bin defaults, and packaging policy
-        run: node .github/scripts/validate-workflows.mjs
+        run: |
+          node .github/scripts/validate-workflows.mjs
+          node --test .github/scripts/workflow-build.test.mjs
 
       - name: Smoke-test Rust AppImage installer (AppRun)
         shell: bash
@@ -83,10 +85,10 @@ jobs:
           trap 'rm -rf -- "$work"' EXIT
           payload_appdir="$work/payload-appdir"
           mkdir -p "$payload_appdir/usr/bin" "$payload_appdir/usr/share/icons/hicolor/512x512/apps"
-          printf '#!/bin/sh\nexit 0\n' > "$payload_appdir/AppRun"
           printf '#!/bin/sh\necho "vpngate test"\n' > "$payload_appdir/usr/bin/vpngate"
           printf '#!/bin/sh\nexit 0\n' > "$payload_appdir/usr/bin/vpngate-gui"
-          chmod 0755 "$payload_appdir/AppRun" "$payload_appdir/usr/bin/vpngate" "$payload_appdir/usr/bin/vpngate-gui"
+          chmod 0755 "$payload_appdir/usr/bin/vpngate" "$payload_appdir/usr/bin/vpngate-gui"
+          ln -s usr/bin/vpngate-gui "$payload_appdir/AppRun"
           cp assets/vpngate-512.png "$payload_appdir/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png"
 
           inst_appdir="$work/installer-appdir"
@@ -101,6 +103,8 @@ jobs:
           HOME="$smoke_home" XDG_DATA_HOME="$smoke_home/.local/share" \
             "$inst_appdir/AppRun" --install-dir "$smoke_prefix"
           test -x "$smoke_prefix/AppRun"
+          test -L "$smoke_prefix/AppRun"
+          "$smoke_prefix/AppRun"
           test -x "$smoke_prefix/usr/bin/vpngate"
           test -x "$smoke_prefix/usr/bin/vpngate-gui"
           desktop_file="$smoke_home/.local/share/applications/vpngate-connect.desktop"
@@ -198,6 +202,16 @@ jobs:
       - name: Verify placement and runtime logging settings
         run: node .github/scripts/validate-workflows.mjs --wrangler-only
 
+      # Keep the entire worker-build output, including the Wasm and JS glue it references.
+      - name: Upload validated Worker build
+        uses: actions/upload-artifact@v7
+        with:
+          name: validated-web-worker
+          path: web/build/
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 3
+
   deploy-web:
     name: Deploy web Worker to production
     needs: [validate, validate-web]
@@ -250,6 +264,13 @@ jobs:
             exit 1
           fi
 
+      - name: Download validated Worker build
+        if: ${{ steps.web-change.outputs.changed == 'true' }}
+        uses: actions/download-artifact@v7
+        with:
+          name: validated-web-worker
+          path: web/build/
+
       - name: Set up Node.js for Wrangler
         if: ${{ steps.web-change.outputs.changed == 'true' }}
         uses: actions/setup-node@v4
@@ -258,6 +279,8 @@ jobs:
 
       - name: Deploy Worker
         if: ${{ steps.web-change.outputs.changed == 'true' }}
+        env:
+          VPNGATE_USE_PREBUILT_WORKER: '1'
         uses: cloudflare/wrangler-action@v4
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}

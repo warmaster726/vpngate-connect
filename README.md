@@ -34,9 +34,8 @@ Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a *
 
 Installer/package builds are a **production-only** action; every other branch is validation-only.
 
-- **`validate.yml`** runs on every branch and pull request. It checks formatting, runs the Rust tests, and validates the installer authoring inputs, version metadata, and packaging policy. It never builds installers, uploads release artifacts, or creates tags/releases.
-- **`build-installers.yml`** starts with a `production-guard` job that refuses to continue unless the run is either (a) a manual dispatch on `refs/heads/main`, or (b) a bare release tag (`X.Y.Z`) whose tag-triggered commit is on `main` history. Every later job checks out exactly the ref the guard approved, and publishing additionally requires the guard to pass. Both the manual `source_ref` and the reusable `requested_ref` inputs are resolved through the same guard, so naming another branch or tag cannot bypass it.
-- **`publish-release.yml`** only fires for bare version tags and forwards the tag to the reusable workflow, which re-verifies it against `main` history before building or publishing.
+- **`validate.yml`** runs on every branch and pull request. It checks formatting, runs Rust tests, validates installer authoring and builds the web Worker. It uploads the Worker build for the same run's gated production deployment; it never builds desktop installers or creates tags/releases. On a push to `main` with web changes, deployment uses that validated build instead of compiling it again. Local Wrangler deployments still build normally.
+- **`build-installers.yml`** starts with a `production-guard` job that refuses to continue unless the run is either (a) a manual dispatch on `refs/heads/main`, or (b) a bare release tag (`X.Y.Z`) whose tag-triggered commit is on `main` history. Every later job checks out exactly the ref the guard approved, and publishing additionally requires the guard to pass. The manual `source_ref` cannot bypass the guard. Platform tests use the release profile so Cargo can reuse compatible compilation work when building the packages; test harnesses and deployable binaries are still distinct. The exact smoke-tested installer packages are uploaded and published without rebuilding.
 
 ### Manually promote the desktop version
 
