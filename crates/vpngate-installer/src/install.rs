@@ -563,6 +563,7 @@ fn mac_info_plist(version: &str) -> String {
 mod tests {
     use super::install;
     use crate::cli::{CommonArgs, InstallArgs};
+    use crate::client_package::client_version;
     use std::cell::RefCell;
 
     #[test]
@@ -598,7 +599,10 @@ mod tests {
             "dry-run must not create the client install prefix"
         );
         let output = lines.into_inner().join("\n");
-        assert!(output.contains("Would download prebuilt client version 0.5.6 for linux-x64"));
+        assert!(output.contains(&format!(
+            "Would download prebuilt client version {} for linux-x64",
+            client_version()
+        )));
         assert!(output.contains("No client package was downloaded"));
         assert!(!output.contains("cargo build"));
         assert!(!output.contains("Rust toolchain"));

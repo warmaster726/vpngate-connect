@@ -577,7 +577,7 @@ mod tests {
                 480,
             ),
             (
-                "[ok] Prebuilt VPN Gate client package 0.5.6 for windows-x64 passed integrity checks.",
+                "[ok] Prebuilt VPN Gate client package 0.5.7 for windows-x64 passed integrity checks.",
                 "Client package verified. Installing files...",
                 760,
             ),
