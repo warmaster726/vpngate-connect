@@ -476,11 +476,15 @@ mod tests {
         assert_eq!(version, "0.5.7");
         assert_eq!(
             release_asset_url(version, "windows-x64").unwrap(),
-            format!("https://github.com/warmaster726/vpngate-connect/releases/download/{version}/vpngate-client-windows-x64.tar.gz")
+            format!(
+                "https://github.com/warmaster726/vpngate-connect/releases/download/{version}/vpngate-client-windows-x64.tar.gz"
+            )
         );
         assert_eq!(
             release_asset_url(version, "windows-arm64").unwrap(),
-            format!("https://github.com/warmaster726/vpngate-connect/releases/download/{version}/vpngate-client-windows-arm64.tar.gz")
+            format!(
+                "https://github.com/warmaster726/vpngate-connect/releases/download/{version}/vpngate-client-windows-arm64.tar.gz"
+            )
         );
         assert_eq!(
             release_asset_name("macos-arm64"),

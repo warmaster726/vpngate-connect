@@ -562,8 +562,8 @@ fn mac_info_plist(version: &str) -> String {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use super::install;
-    use crate::client_package::client_version;
     use crate::cli::{CommonArgs, InstallArgs};
+    use crate::client_package::client_version;
     use std::cell::RefCell;
 
     #[test]
