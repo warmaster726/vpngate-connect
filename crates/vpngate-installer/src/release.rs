@@ -117,6 +117,26 @@ fn validate_declared_version(repository_root: &Path, version: &str) -> Result<()
     Ok(())
 }
 
+fn ensure_executable_file_or_symlink(path: &Path, description: &str) -> Result<()> {
+    let metadata = fs::metadata(path)
+        .with_context(|| format!("{description} is missing: {}", path.display()))?;
+    ensure!(
+        metadata.is_file(),
+        "{description} is not a file: {}",
+        path.display()
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        ensure!(
+            metadata.permissions().mode() & 0o111 != 0,
+            "{description} is not executable: {}",
+            path.display()
+        );
+    }
+    Ok(())
+}
+
 fn ensure_executable_regular_file(path: &Path, description: &str) -> Result<()> {
     regular_file(path, description)?;
     #[cfg(unix)]
@@ -631,7 +651,8 @@ pub fn package_appimage(options: &PackageAppImageArgs) -> Result<()> {
         .canonicalize()
         .context("AppDir does not exist")?;
     ensure!(appdir.is_dir(), "AppDir does not exist");
-    for relative in ["AppRun", "usr/bin/vpngate", "usr/bin/vpngate-gui"] {
+    ensure_executable_file_or_symlink(&appdir.join("AppRun"), "AppDir input")?;
+    for relative in ["usr/bin/vpngate", "usr/bin/vpngate-gui"] {
         let path = appdir.join(relative);
         ensure_executable_regular_file(&path, "AppDir input")?;
     }
