@@ -7,7 +7,7 @@ use clap::{Args, Parser, Subcommand};
     name = "vpngate-installer",
     version,
     about = "Install, verify, and remove VPN Gate Connect",
-    long_about = "A native Rust installer for Windows, Linux, and macOS. The installer downloads the version-matched prebuilt client package from GitHub Releases; no Rust toolchain or local client compilation is required."
+    long_about = "A native Rust installer for Windows and Linux. The installer downloads the version-matched prebuilt client package from GitHub Releases; no Rust toolchain or local client compilation is required."
 )]
 pub struct Cli {
     #[command(subcommand)]

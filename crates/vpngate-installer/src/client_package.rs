@@ -38,7 +38,6 @@ pub fn target_name() -> Result<&'static str> {
     let os = match std::env::consts::OS {
         "windows" => "windows",
         "linux" => "linux",
-        "macos" => "macos",
         other => bail!("prebuilt VPN Gate packages do not support {other}"),
     };
     let arch = match std::env::consts::ARCH {
@@ -54,7 +53,6 @@ fn target_for(os: &str, arch: &str) -> Result<&'static str> {
         ("windows", "x64") => Ok("windows-x64"),
         ("windows", "arm64") => Ok("windows-arm64"),
         ("linux", "x64") => Ok("linux-x64"),
-        ("macos", "arm64") => Ok("macos-arm64"),
         _ => bail!("no prebuilt VPN Gate package is available for {os}-{arch}"),
     }
 }
@@ -66,10 +64,7 @@ pub fn release_asset_name(target: &str) -> String {
 pub fn release_asset_url(version: &str, target: &str) -> Result<String> {
     validate_version(version)?;
     ensure!(
-        matches!(
-            target,
-            "windows-x64" | "windows-arm64" | "linux-x64" | "macos-arm64"
-        ),
+        matches!(target, "windows-x64" | "windows-arm64" | "linux-x64"),
         "unsupported client package target: {target}"
     );
     Ok(format!(
@@ -487,8 +482,8 @@ mod tests {
             )
         );
         assert_eq!(
-            release_asset_name("macos-arm64"),
-            "vpngate-client-macos-arm64.tar.gz"
+            release_asset_name("linux-x64"),
+            "vpngate-client-linux-x64.tar.gz"
         );
     }
 
@@ -505,14 +500,14 @@ mod tests {
         assert_eq!(target_for("windows", "x64").unwrap(), "windows-x64");
         assert_eq!(target_for("windows", "arm64").unwrap(), "windows-arm64");
         assert_eq!(target_for("linux", "x64").unwrap(), "linux-x64");
-        assert_eq!(target_for("macos", "arm64").unwrap(), "macos-arm64");
         assert!(target_for("linux", "arm64").is_err());
+        assert!(target_for("macos", "arm64").is_err());
         assert!(target_for("macos", "x64").is_err());
         assert!(target_for("freebsd", "x64").is_err());
-        assert!(release_asset_url("0.5.6", "macos-x64").is_err());
+        assert!(release_asset_url("0.5.6", "macos-arm64").is_err());
         assert!(matches!(
             target_name().unwrap(),
-            "windows-x64" | "windows-arm64" | "linux-x64" | "macos-arm64"
+            "windows-x64" | "windows-arm64" | "linux-x64"
         ));
     }
 }

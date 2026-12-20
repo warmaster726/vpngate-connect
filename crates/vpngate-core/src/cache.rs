@@ -141,11 +141,6 @@ impl AppPaths {
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| resolve_user_home().join("AppData").join("Local"))
                 .join("vpngate")
-        } else if cfg!(target_os = "macos") {
-            resolve_user_home()
-                .join("Library")
-                .join("Caches")
-                .join("vpngate")
         } else {
             resolve_user_home().join(".cache").join("vpngate")
         }

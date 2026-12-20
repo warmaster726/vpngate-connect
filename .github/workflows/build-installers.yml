@@ -605,218 +605,11 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  macos:
-    needs: validate
-    name: macOS ${{ matrix.arch }} package
-    runs-on: ${{ matrix.runner }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - runner: macos-26
-            arch: arm64
-    steps:
-      - name: Check out source
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.production-guard.outputs.checkout_ref }}
-
-      - name: Install stable Rust
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt
-
-      - name: Check Rust formatting
-        run: cargo fmt --package vpngate-installer -- --check
-
-      - name: Run installer tests
-        run: cargo test --locked --release --target aarch64-apple-darwin -p vpngate-installer
-
-      - name: Verify native runner architecture
-        shell: bash
-        run: |
-          actual="$(uname -m)"
-          if [[ "$actual" != arm64 ]]; then
-            echo "Expected a native Apple Silicon runner, got $actual" >&2
-            exit 1
-          fi
-          echo "Native Apple Silicon runner architecture verified: $actual"
-
-      - name: Build macOS Desktop package and optional archive, then smoke-install
-        shell: bash
-        run: |
-          set -euo pipefail
-          desktop_version="$(tr -d '\r\n' < assets/desktop-version.txt)"
-          target="$(rustc -vV | sed -n 's/^host: //p')"
-          if [[ "$target" != aarch64-apple-darwin ]]; then
-            echo "Unexpected Rust target for Apple Silicon runner: $target" >&2
-            exit 1
-          fi
-          cargo build --locked --release --package vpngate-cli --bin vpngate --target "$target"
-          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml \
-            --bin vpngate-gui --target "$target"
-          client_cli="target/$target/release/vpngate"
-          client_gui="crates/vpngate-gui/target/$target/release/vpngate-gui"
-          test -x "$client_cli" && test -x "$client_gui"
-          "$client_cli" --version
-          for binary in "$client_cli" "$client_gui"; do
-            binary_archs="$(lipo -archs "$binary")"
-            if [[ "$binary_archs" != arm64 ]]; then
-              echo "Expected an arm64-only Desktop binary, got: $binary ($binary_archs)" >&2
-              exit 1
-            fi
-            echo "Desktop binary architecture verified: $binary_archs ($binary)"
-          done
-
-          client_archive="$RUNNER_TEMP/vpngate-client-macos-${{ matrix.arch }}.tar.gz"
-          cargo run --locked --release --target "$target" -p vpngate-installer --bin vpngate-installer -- package-client \
-            --repository-root "$GITHUB_WORKSPACE" \
-            --cli "$GITHUB_WORKSPACE/$client_cli" \
-            --gui "$GITHUB_WORKSPACE/$client_gui" \
-            --target "macos-${{ matrix.arch }}" \
-            --version "$desktop_version" \
-            --output "$client_archive"
-
-          stage="$RUNNER_TEMP/vpngate-connect-macos-${{ matrix.arch }}.pkgroot"
-          app="$stage/Applications/VPN Gate Connect.app"
-          contents="$app/Contents"
-          mkdir -p "$contents/MacOS" "$contents/Resources"
-          install -m 0755 "$client_cli" "$contents/MacOS/vpngate"
-          install -m 0755 "$client_gui" "$contents/MacOS/vpngate-gui"
-          install -m 0644 LICENSE "$contents/Resources/LICENSE"
-
-          iconset="$RUNNER_TEMP/vpngate-connect.iconset"
-          mkdir -p "$iconset"
-          for item in \
-            '16 icon_16x16.png' \
-            '32 icon_16x16@2x.png' \
-            '32 icon_32x32.png' \
-            '64 icon_32x32@2x.png' \
-            '128 icon_128x128.png' \
-            '256 icon_128x128@2x.png' \
-            '256 icon_256x256.png' \
-            '512 icon_256x256@2x.png' \
-            '512 icon_512x512.png'; do
-            size="${item%% *}"
-            name="${item#* }"
-            sips -z "$size" "$size" assets/vpngate-512.png --out "$iconset/$name" >/dev/null
-          done
-          iconutil -c icns "$iconset" -o "$contents/Resources/vpngate.icns"
-
-          cat > "$contents/Info.plist" <<PLIST
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0"><dict>
-          <key>CFBundleExecutable</key><string>vpngate-gui</string>
-          <key>CFBundleIdentifier</key><string>net.vpngate.connect</string>
-          <key>CFBundleName</key><string>VPN Gate Connect</string>
-          <key>CFBundleDisplayName</key><string>VPN Gate Connect</string>
-          <key>CFBundlePackageType</key><string>APPL</string>
-          <key>CFBundleIconFile</key><string>vpngate</string>
-          <key>CFBundleShortVersionString</key><string>$desktop_version</string>
-          <key>CFBundleVersion</key><string>$desktop_version</string>
-          <key>LSMinimumSystemVersion</key><string>12.0</string>
-          <key>NSHighResolutionCapable</key><true/>
-          </dict></plist>
-          PLIST
-          printf 'APPL????' > "$contents/PkgInfo"
-          plutil -lint "$contents/Info.plist"
-
-          stage_helper="$contents/MacOS/vpngate"
-          stage_gui="$contents/MacOS/vpngate-gui"
-          for binary in "$stage_helper" "$stage_gui"; do
-            binary_archs="$(lipo -archs "$binary")"
-            if [[ "$binary_archs" != arm64 ]]; then
-              echo "Expected an arm64-only Desktop app binary, got: $binary ($binary_archs)" >&2
-              exit 1
-            fi
-          done
-
-          package="$RUNNER_TEMP/vpngate-installer-macos-${{ matrix.arch }}.pkg"
-          pkgbuild \
-            --root "$stage" \
-            --identifier "net.vpngate.connect.${{ matrix.arch }}" \
-            --version "$desktop_version" \
-            --install-location / \
-            --ownership recommended \
-            "$package"
-          test -s "$package"
-          pkgutil --payload-files "$package" > "$RUNNER_TEMP/macos-pkg-payload.txt"
-          grep -F 'Applications/VPN Gate Connect.app/Contents/MacOS/vpngate' \
-            "$RUNNER_TEMP/macos-pkg-payload.txt"
-          grep -F 'Applications/VPN Gate Connect.app/Contents/MacOS/vpngate-gui' \
-            "$RUNNER_TEMP/macos-pkg-payload.txt"
-          if grep -E 'VPN Gate Connect Installer\.app|(^|/)vpngate-installer(-gui)?$' \
-            "$RUNNER_TEMP/macos-pkg-payload.txt"; then
-            echo '::error::macOS package unexpectedly contains a separate installer application.'
-            exit 1
-          fi
-
-          installed_app="/Applications/VPN Gate Connect.app"
-          old_installer_app="/Applications/VPN Gate Connect Installer.app"
-          if [[ -e "$installed_app" || -e "$old_installer_app" ]]; then
-            echo '::error::Refusing to overwrite an existing VPN Gate Connect app during the package smoke test.'
-            exit 1
-          fi
-          cleanup_macos_app() {
-            sudo rm -rf -- "$installed_app"
-          }
-          trap cleanup_macos_app EXIT
-          sudo /usr/sbin/installer -verboseR -pkg "$package" -target / \
-            > "$RUNNER_TEMP/macos-package-install.log" 2>&1
-          test -x "$installed_app/Contents/MacOS/vpngate"
-          test -x "$installed_app/Contents/MacOS/vpngate-gui"
-          installed_executable=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleExecutable' \
-            "$installed_app/Contents/Info.plist")
-          if [[ "$installed_executable" != vpngate-gui ]]; then
-            echo "::error::macOS app bundle launches $installed_executable instead of vpngate-gui."
-            exit 1
-          fi
-          "$installed_app/Contents/MacOS/vpngate" --version
-          if [[ -e "$old_installer_app" ]]; then
-            echo '::error::macOS package left a separate installer app in /Applications.'
-            exit 1
-          fi
-          cleanup_macos_app
-          trap - EXIT
-          test ! -e "$installed_app"
-
-      - name: Upload macOS smoke-test diagnostics on failure
-        if: failure()
-        uses: actions/upload-artifact@v7
-        with:
-          name: vpngate-installer-macos-${{ matrix.arch }}-smoke-diagnostics
-          path: |
-            ${{ runner.temp }}/macos-package-install.log
-            ${{ runner.temp }}/macos-pkg-payload.txt
-            ${{ runner.temp }}/vpngate-installer-macos-${{ matrix.arch }}.pkg
-          if-no-files-found: ignore
-          retention-days: 14
-
-      - name: Upload macOS .pkg without an outer artifact ZIP
-        uses: actions/upload-artifact@v7
-        with:
-          name: vpngate-installer-macos-${{ matrix.arch }}-pkg
-          path: ${{ runner.temp }}/vpngate-installer-macos-${{ matrix.arch }}.pkg
-          archive: false
-          if-no-files-found: error
-          retention-days: 14
-
-      - name: Upload macOS release assets
-        uses: actions/upload-artifact@v7
-        with:
-          name: vpngate-release-macos-${{ matrix.arch }}
-          path: |
-            ${{ runner.temp }}/vpngate-installer-macos-${{ matrix.arch }}.pkg
-            ${{ runner.temp }}/vpngate-client-macos-${{ matrix.arch }}.tar.gz
-          if-no-files-found: error
-          retention-days: 14
-
   publish-release:
     # Publishing is production-only: the guard approved a production ref, and every platform
     # gate passed. Non-production runs never reach this job.
     if: ${{ success() && !inputs.dry_run && needs.production-guard.result == 'success' }}
-    needs: [production-guard, validate, windows, linux-x64, macos]
+    needs: [production-guard, validate, windows, linux-x64]
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
     concurrency:
@@ -848,8 +641,8 @@ jobs:
           tag="$RELEASE_VERSION"
           shopt -s nullglob
           assets=(release-assets/*)
-          if [[ "${#assets[@]}" -ne 8 ]]; then
-            printf '::error::Expected eight tested release assets, found %s.\n' "${#assets[@]}"
+          if [[ "${#assets[@]}" -ne 6 ]]; then
+            printf '::error::Expected six tested release assets, found %s.\n' "${#assets[@]}"
             printf '%s\n' "${assets[@]}"
             exit 1
           fi
@@ -860,8 +653,6 @@ jobs:
             vpngate-client-windows-arm64.tar.gz
             vpngate-installer-linux-x64.AppImage
             vpngate-client-linux-x64.tar.gz
-            vpngate-installer-macos-arm64.pkg
-            vpngate-client-macos-arm64.tar.gz
           )
           for expected in "${expected_assets[@]}"; do
             if [[ ! -f "release-assets/$expected" ]]; then

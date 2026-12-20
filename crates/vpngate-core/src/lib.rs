@@ -1,12 +1,18 @@
-//! `vpngate-core` — Shared cross-platform networking, anti-censorship discovery,
+//! `vpngate-core` — Shared Linux/Windows networking, anti-censorship discovery,
 //! SoftEther IKEv1 cryptographic pre-flight verification, desktop tunnel drivers,
-//! and multi-platform profile generator (`.ovpn` & Apple `.mobileconfig`).
+//! and `.ovpn` profile generation.
 //!
-//! Desktop builds are **64-bit native** (`x86_64` or `aarch64`). 32-bit is not supported.
+//! Desktop builds are **64-bit native** (`x86_64` or `aarch64`) on **Linux and Windows**.
+//! 32-bit hosts and macOS are not supported.
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!(
-    "VPN Gate Connect desktop supports 64-bit x86_64 and aarch64 only. Build with --target x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc / aarch64-pc-windows-msvc, or x86_64-apple-darwin / aarch64-apple-darwin."
+    "VPN Gate Connect desktop supports 64-bit x86_64 and aarch64 only. Build with --target x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu or x86_64-pc-windows-msvc / aarch64-pc-windows-msvc."
+);
+
+#[cfg(target_os = "macos")]
+compile_error!(
+    "VPN Gate Connect desktop no longer supports macOS. Build the desktop app for Linux (x86_64/aarch64) or Windows (x86_64/aarch64); Apple devices are served by the web profile portal."
 );
 
 pub mod cache;
@@ -67,7 +73,7 @@ pub use parser::{
     OfficialMirrorSite, normalize_mirror_base_url, parse_sdise_csv_into, parse_vpngate_csv_into,
     parse_vpngate_html_into, parse_vpngate_mirror_sites_html,
 };
-pub use profile::{OvpnPatchOptions, build_apple_l2tp_mobileconfig, build_patched_ovpn};
+pub use profile::{OvpnPatchOptions, build_patched_ovpn};
 pub use protocol::{
     OpenVpnCompat, ProtocolFilter, SortBy, TargetPlatform, VpnProtocol, WindowsOvpnDriver,
 };

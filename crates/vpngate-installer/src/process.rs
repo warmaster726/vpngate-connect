@@ -5,8 +5,8 @@
 //! `netsh.exe`, `rasdial.exe`, `powershell.exe`, `vpngate.exe`, …), which is exactly the
 //! command-line pop-up 0.5.6 removes. Every helper is now created with `CREATE_NO_WINDOW`.
 //!
-//! These helpers are no-ops on Linux and macOS, where a process only ever gets a terminal by
-//! inheriting one; captured output and exit codes are unchanged on all platforms.
+//! These helpers are no-ops on Linux, where a process only ever gets a terminal by inheriting
+//! one; captured output and exit codes are unchanged on both platforms.
 
 use std::process::{Command, Output};
 
@@ -40,7 +40,7 @@ mod win_console {
 /// Detaches a console that was implicitly attached to this process, for example because a
 /// terminal, IDE or launcher started a GUI-subsystem build.
 ///
-/// No-op on Linux/macOS, where a process only gets a terminal by inheriting one.
+/// No-op on Linux, where a process only gets a terminal by inheriting one.
 pub fn detach_console_window() {
     #[cfg(windows)]
     win_console::detach_owned_console();

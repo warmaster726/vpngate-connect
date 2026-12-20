@@ -225,7 +225,7 @@ mod win_ffi {
 
 /// Release-build GUI helper: guarantees the desktop app owns no console window.
 ///
-/// No-op on Linux/macOS, where a process only ever gets a terminal by inheriting one.
+/// No-op on Linux, where a process only ever gets a terminal by inheriting one.
 pub fn detach_console_window() {
     #[cfg(windows)]
     win_ffi::detach_owned_console();
@@ -256,7 +256,7 @@ fn quiet_detached_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 /// Hidden variant of `std::process::Command` used by the browser helper.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn quiet_open_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = quiet_cmd(program);
     cmd.stdin(Stdio::null())
@@ -277,10 +277,6 @@ pub fn open_url_hidden(url: &str) -> bool {
             .spawn()
             .is_ok()
     }
-    #[cfg(target_os = "macos")]
-    {
-        quiet_open_cmd("open").arg(url).spawn().is_ok()
-    }
     #[cfg(target_os = "linux")]
     {
         for opener in ["xdg-open", "gio"] {
@@ -299,7 +295,7 @@ pub fn open_url_hidden(url: &str) -> bool {
         }
         false
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = url;
         false
@@ -363,8 +359,6 @@ pub fn query_windows_natt_rule() -> Option<u32> {
 pub fn detect_host_os_label() -> String {
     if cfg!(target_os = "windows") {
         "Windows 11".to_string()
-    } else if cfg!(target_os = "macos") {
-        "macOS".to_string()
     } else {
         if let Ok(os_rel) = fs::read_to_string("/etc/os-release") {
             for ln in os_rel.lines() {
@@ -377,14 +371,14 @@ pub fn detect_host_os_label() -> String {
     }
 }
 
-/// Native 64-bit `x86_64` or `aarch64`. Refuse 32-bit hosts and ISA emulation
-/// (Windows-on-ARM x64, macOS Rosetta).
+/// Native 64-bit `x86_64` or `aarch64`. Refuses 32-bit hosts and ISA emulation
+/// (Windows-on-ARM x64).
 pub fn assert_supported_native_host() -> Result<(), String> {
     if host_matches_binary_isa() {
         Ok(())
     } else {
         Err(format!(
-            "VPN Gate Connect desktop requires a native 64-bit {} process (x86_64 or ARM64). 32-bit hardware and ISA emulation (Rosetta / Windows-on-ARM x64) are not supported.",
+            "VPN Gate Connect desktop requires a native 64-bit {} process (x86_64 or ARM64). 32-bit hardware and ISA emulation (Windows-on-ARM x64) are not supported.",
             cpu_isa_label()
         ))
     }
@@ -410,18 +404,7 @@ fn host_matches_binary_isa() -> bool {
             win_ffi::native_processor_is_arm64()
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        #[cfg(target_arch = "x86_64")]
-        {
-            unix_uname_machine_is_x86_64() && !macos_has_arm64_cpu()
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            unix_uname_machine_is_aarch64() || macos_has_arm64_cpu()
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         #[cfg(target_arch = "x86_64")]
         {
@@ -468,26 +451,6 @@ pub fn machine_is_x86_64(machine: &str) -> bool {
 
 pub fn machine_is_aarch64(machine: &str) -> bool {
     matches!(machine, "aarch64" | "arm64")
-}
-
-#[cfg(target_os = "macos")]
-fn macos_has_arm64_cpu() -> bool {
-    let mut val: i32 = 0;
-    let mut size = std::mem::size_of::<i32>() as libc::size_t;
-    let Ok(name) = std::ffi::CString::new("hw.optional.arm64") else {
-        return true;
-    };
-    // SAFETY: `sysctlbyname` writes an i32 into `val` when the key exists.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            (&raw mut val).cast::<libc::c_void>(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    rc == 0 && val == 1
 }
 
 pub fn is_pid_alive(pid: u32) -> bool {
@@ -636,25 +599,6 @@ pub fn get_default_gateway() -> GatewayInfo {
                 };
             }
         }
-    } else if cfg!(target_os = "macos") {
-        if let Ok(out) = quiet_cmd("route")
-            .args(["-n", "get", "default"])
-            .output()
-        {
-            let mut gw = String::new();
-            let mut dev = String::new();
-            for ln in String::from_utf8_lossy(&out.stdout).lines() {
-                let t = ln.trim();
-                if let Some(v) = t.strip_prefix("gateway:") {
-                    gw = v.trim().to_string();
-                } else if let Some(v) = t.strip_prefix("interface:") {
-                    dev = v.trim().to_string();
-                }
-            }
-            if !dev.starts_with("utun") && !dev.starts_with("ppp") {
-                return GatewayInfo { gw, dev };
-            }
-        }
     } else if cfg!(target_os = "windows")
         && let Ok(out) = quiet_cmd("powershell")
             .args([
@@ -714,26 +658,6 @@ pub fn get_ppp_interfaces() -> BTreeMap<String, String> {
 }
 
 pub fn get_tun_interfaces() -> BTreeMap<String, String> {
-    if cfg!(target_os = "macos") {
-        let mut map = BTreeMap::new();
-        if let Ok(out) = quiet_cmd("ifconfig").output() {
-            let mut cur_if = String::new();
-            for ln in String::from_utf8_lossy(&out.stdout).lines() {
-                if !ln.starts_with('\t')
-                    && !ln.starts_with(' ')
-                    && let Some((name, _)) = ln.split_once(':')
-                {
-                    cur_if = name.to_string();
-                } else if cur_if.starts_with("utun")
-                    && let Some(rest) = ln.trim().strip_prefix("inet ")
-                    && let Some(ip) = rest.split_whitespace().next()
-                {
-                    map.insert(cur_if.clone(), ip.to_string());
-                }
-            }
-        }
-        return map;
-    }
     query_linux_ifaces(&["tun", "tap"])
 }
 
@@ -786,7 +710,6 @@ pub fn find_openvpn_bin() -> Option<PathBuf> {
         for cand in [
             "/usr/sbin/openvpn",
             "/sbin/openvpn",
-            "/opt/homebrew/sbin/openvpn",
             "/usr/local/sbin/openvpn",
         ] {
             let p = PathBuf::from(cand);
@@ -1199,8 +1122,8 @@ fn stop_ikev1_daemon_and_xfrm(paths: &AppPaths) {
 /// Deletes every VPN Gate L2TP / OpenVPN profile artefact from the app cache.
 ///
 /// A disconnect must leave the device without a VPN Gate profile: the patched `.ovpn`
-/// config, the OpenVPN log, and any generated `.mobileconfig` export are all removed, and
-/// a file the OS still holds open is reported instead of being silently kept.
+/// config and the OpenVPN log are both removed, and a file the OS still holds open is
+/// reported instead of being silently kept.
 fn purge_cached_vpn_profiles(
     paths: &AppPaths,
     quiet: bool,
@@ -1262,54 +1185,6 @@ fn purge_windows_l2tp_profile(quiet: bool, on_progress: &mut impl FnMut(Progress
     ] {
         let _ = quiet_cmd("cmdkey")
             .arg(format!("/delete:{target}"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-    }
-}
-
-/// Removes VPN Gate L2TP configuration profiles installed on macOS.
-///
-/// The macOS L2TP path is the Apple `.mobileconfig` profile (`net.vpngate.connect.*`), and
-/// an installed configuration profile keeps the relay address plus the VPN Gate PSK in the
-/// system profile store until it is explicitly removed. Only identifiers created by this
-/// project are uninstalled; every other profile on the Mac is left untouched.
-fn purge_macos_l2tp_profiles(quiet: bool, on_progress: &mut impl FnMut(ProgressEvent)) {
-    if !cfg!(target_os = "macos") {
-        return;
-    }
-    let profiles_bin = which_bin("profiles").or_else(|| {
-        let path = PathBuf::from("/usr/bin/profiles");
-        path.is_file().then_some(path)
-    });
-    let Some(profiles_bin) = profiles_bin else {
-        return;
-    };
-    let Ok(listing) = quiet_cmd(&profiles_bin).arg("-L").output() else {
-        return;
-    };
-    let mut identifiers: Vec<String> = Vec::new();
-    for line in String::from_utf8_lossy(&listing.stdout).lines() {
-        let Some(index) = line.find("profileIdentifier:") else {
-            continue;
-        };
-        let identifier = line[index + "profileIdentifier:".len()..].trim();
-        if !identifier.starts_with("net.vpngate.connect.") {
-            continue;
-        }
-        if identifiers.iter().any(|known| known.as_str() == identifier) {
-            continue;
-        }
-        identifiers.push(identifier.to_string());
-    }
-    for identifier in identifiers {
-        if !quiet {
-            on_progress(ProgressEvent::Info(format!(
-                "Removing macOS L2TP configuration profile: {identifier}"
-            )));
-        }
-        let _ = quiet_cmd(&profiles_bin)
-            .args(["-R", "-p", identifier.as_str()])
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status();
@@ -1464,12 +1339,6 @@ pub fn cleanup_existing_vpn_with_progress(
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
-            } else if cfg!(target_os = "macos") {
-                let _ = quiet_cmd("route")
-                    .args(["-n", "delete", "-host", &rt.server_ip])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
             }
             let _ = fs::remove_file(&paths.l2tp_route);
         }
@@ -1477,8 +1346,6 @@ pub fn cleanup_existing_vpn_with_progress(
         // endpoint (`xl2tpd.conf`); they go before the (now idle) run directory is dropped.
         let _ = purge_l2tp_scratch_files(paths);
         let _ = fs::remove_dir_all(&paths.l2tp_run_dir);
-
-        purge_macos_l2tp_profiles(quiet, &mut on_progress);
 
         if full_teardown {
             manage_linux_l2tp_firewall(false);
@@ -1915,7 +1782,8 @@ fn ensure_linux_openvpn_split_default(dev: &str) {
     }
 }
 
-/// Connects OpenVPN on Desktop (`nmcli` optional on Linux, plus direct `openvpn` daemon across Linux/macOS/Windows).
+/// Connects OpenVPN on Desktop (`nmcli` optional on Linux, plus the direct `openvpn` daemon
+/// on Linux and Windows).
 pub async fn connect_openvpn_desktop(
     paths: &AppPaths,
     server: &VpnServer,
@@ -2626,7 +2494,7 @@ async fn engage_candidates_body(
                         )
                         .await
                         .map(|d| (d, "win-ras-l2tp".to_string()))
-                    } else if cfg!(target_os = "linux") {
+                    } else {
                         connect_l2tp_linux_builtin(
                             paths,
                             srv,
@@ -2639,11 +2507,6 @@ async fn engage_candidates_body(
                             let label = format!("builtin-xfrm-{d}");
                             (d, label)
                         })
-                    } else {
-                        Err(
-                            "Automated L2TP on macOS uses Apple profile; falling back to OpenVPN"
-                                .to_string(),
-                        )
                     };
 
                     match res {

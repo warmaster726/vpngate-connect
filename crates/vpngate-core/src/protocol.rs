@@ -106,7 +106,6 @@ impl SortBy {
 #[serde(rename_all = "lowercase")]
 pub enum TargetPlatform {
     Windows,
-    MacOs,
     Linux,
     Android,
     Ios,
@@ -116,8 +115,6 @@ impl TargetPlatform {
     pub const fn current() -> Self {
         if cfg!(target_os = "windows") {
             Self::Windows
-        } else if cfg!(target_os = "macos") {
-            Self::MacOs
         } else if cfg!(target_os = "android") {
             Self::Android
         } else if cfg!(target_os = "ios") {
@@ -130,7 +127,6 @@ impl TargetPlatform {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Windows => "windows",
-            Self::MacOs => "macos",
             Self::Linux => "linux",
             Self::Android => "android",
             Self::Ios => "ios",
@@ -141,7 +137,7 @@ impl TargetPlatform {
 /// OpenVPN engine compatibility target for `.ovpn` profile patching.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum OpenVpnCompat {
-    /// OpenVPN `>= 2.6` (Linux, macOS Tunnelblick, Windows Community 2.6+, Android `ics-openvpn`).
+    /// OpenVPN `>= 2.6` (Linux, Windows Community 2.6+, Android `ics-openvpn`).
     #[default]
     OpenVpn26,
     /// OpenVPN `2.5.5 - 2.5.x` with `tls-cert-profile insecure`.

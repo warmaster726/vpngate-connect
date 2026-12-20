@@ -31,8 +31,9 @@ impl Default for OvpnPatchOptions {
     }
 }
 
-/// Decodes and patches a raw VPN Gate `.ovpn` config for zero-prompt cross-platform compatibility
-/// across Linux, Windows, macOS, Android (`ics-openvpn`), and iOS (`Partout` / `OpenVPN3`).
+/// Decodes and patches a raw VPN Gate `.ovpn` config for zero-prompt compatibility across
+/// the desktop targets (Linux, Windows) and the mobile profile portal (Android `ics-openvpn`,
+/// iOS `Partout` / `OpenVPN3`).
 pub fn build_patched_ovpn(server: &VpnServer, opts: &OvpnPatchOptions) -> Result<String> {
     if server.ovpn_b64.trim().is_empty() {
         return Err(CoreError::MissingOpenVpnConfig {
@@ -209,118 +210,6 @@ pub fn patch_ovpn_text(raw_text: &str, server: &VpnServer, opts: &OvpnPatchOptio
     lines_out.join("\n")
 }
 
-fn xml_escape(input: &str) -> String {
-    input
-        .replace('&', "&amp;")
-        .replace('<', "&lt;")
-        .replace('>', "&gt;")
-        .replace('"', "&quot;")
-        .replace('\'', "&apos;")
-}
-
-/// Generates an Apple Configuration Profile (`.mobileconfig`) for one-tap native L2TP/IPsec
-/// setup on **iOS / iPadOS** and **macOS** (`PSK = "vpn"`, `User = "vpn"`, `Pass = "vpn"`).
-pub fn build_apple_l2tp_mobileconfig(server: &VpnServer) -> String {
-    let profile_name = format!(
-        "VPN Gate — {} ({})",
-        xml_escape(&server.country_long),
-        xml_escape(&server.ip)
-    );
-    let ip_esc = xml_escape(&server.ip);
-    let octets: Vec<u8> = server
-        .ip
-        .split('.')
-        .filter_map(|p| p.parse::<u8>().ok())
-        .collect();
-    let suffix = if octets.len() == 4 {
-        format!(
-            "{:02x}{:02x}{:02x}{:02x}",
-            octets[0], octets[1], octets[2], octets[3]
-        )
-    } else {
-        "00000001".to_string()
-    };
-    let payload_uuid = format!("56504e47-4154-4500-8001-0000{suffix}");
-    let root_uuid = format!("56504e47-4154-4500-8000-0000{suffix}");
-    let shared_secret_b64 = BASE64_STD.encode(b"vpn");
-    let dns_xml: String = tunnel_aid_dns()
-        .iter()
-        .map(|d| format!("                    <string>{}</string>", xml_escape(d)))
-        .collect::<Vec<_>>()
-        .join("\n");
-
-    format!(
-        r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-    <key>PayloadContent</key>
-    <array>
-        <dict>
-            <key>DNS</key>
-            <dict>
-                <key>ServerAddresses</key>
-                <array>
-{dns_xml}
-                </array>
-            </dict>
-            <key>IPSec</key>
-            <dict>
-                <key>AuthenticationMethod</key>
-                <string>SharedSecret</string>
-                <key>SharedSecret</key>
-                <data>{shared_secret_b64}</data>
-            </dict>
-            <key>IPv4</key>
-            <dict>
-                <key>OverridePrimary</key>
-                <integer>1</integer>
-            </dict>
-            <key>PPP</key>
-            <dict>
-                <key>AuthName</key>
-                <string>vpn</string>
-                <key>AuthPassword</key>
-                <string>vpn</string>
-                <key>CommRemoteAddress</key>
-                <string>{ip_esc}</string>
-            </dict>
-            <key>PayloadDescription</key>
-            <string>Configures VPN Gate L2TP over IPsec tunnel</string>
-            <key>PayloadDisplayName</key>
-            <string>{profile_name}</string>
-            <key>PayloadIdentifier</key>
-            <string>net.vpngate.connect.l2tp.{ip_esc}</string>
-            <key>PayloadType</key>
-            <string>com.apple.vpn.managed</string>
-            <key>PayloadUUID</key>
-            <string>{payload_uuid}</string>
-            <key>PayloadVersion</key>
-            <integer>1</integer>
-            <key>UserDefinedName</key>
-            <string>{profile_name}</string>
-            <key>VPNType</key>
-            <string>L2TP</string>
-        </dict>
-    </array>
-    <key>PayloadDisplayName</key>
-    <string>{profile_name}</string>
-    <key>PayloadIdentifier</key>
-    <string>net.vpngate.connect.profile.{ip_esc}</string>
-    <key>PayloadRemovalDisallowed</key>
-    <false/>
-    <key>PayloadType</key>
-    <string>Configuration</string>
-    <key>PayloadUUID</key>
-    <string>{root_uuid}</string>
-    <key>PayloadVersion</key>
-    <integer>1</integer>
-</dict>
-</plist>
-"#
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -370,16 +259,5 @@ mod tests {
         assert!(patched.contains("dhcp-option DNS 1.1.1.1"));
         assert!(patched.contains("dhcp-option DNS 8.8.8.8"));
         assert!(patched.contains("dhcp-option DNS6 2606:4700:4700::1111"));
-    }
-
-    #[test]
-    fn generates_valid_apple_mobileconfig() {
-        let srv = sample_server();
-        let xml = build_apple_l2tp_mobileconfig(&srv);
-        assert!(xml.contains("<string>com.apple.vpn.managed</string>"));
-        assert!(xml.contains("<string>219.100.37.10</string>"));
-        assert!(xml.contains("<string>1.1.1.1</string>"));
-        assert!(xml.contains("<string>8.8.8.8</string>"));
-        assert!(xml.contains("<string>2001:4860:4860::8888</string>"));
     }
 }

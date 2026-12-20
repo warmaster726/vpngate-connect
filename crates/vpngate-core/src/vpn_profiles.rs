@@ -4,7 +4,6 @@
 //!
 //! * the patched OpenVPN config (`vpngate-<cc>-<host>.ovpn`),
 //! * the OpenVPN daemon log (`openvpn.log`),
-//! * an Apple `.mobileconfig` L2TP export when one was generated,
 //! * the Windows RAS/VPN connection object (`VPNGate-L2TP`),
 //! * the NetworkManager VPN connection on Linux, and
 //! * the Linux L2TP scratch directory (`ppp-options` carries the shared VPN Gate
@@ -28,18 +27,18 @@ pub const PROFILE_PREFIX: &str = "vpngate-";
 /// OpenVPN daemon log written next to the profile (it echoes the loaded config).
 pub const OVPN_LOG_FILE_NAME: &str = "openvpn.log";
 
-/// Extensions that only ever describe a VPN Gate connection profile.
-const PROFILE_EXTENSIONS: [&str; 2] = ["ovpn", "mobileconfig"];
+/// Extension that only ever describes a VPN Gate connection profile.
+const PROFILE_EXTENSION: &str = "ovpn";
 
 /// L2TP scratch files kept in `AppPaths::l2tp_run_dir` for one attempt only.
 const L2TP_SCRATCH_FILES: [&str; 3] = ["ppp-options", "xl2tpd.conf", "pppd.log"];
 
 /// Returns `true` for file names that hold a VPN Gate connection profile.
 ///
-/// The VPN Gate cache directory is application-owned, so an `.ovpn` or `.mobileconfig`
-/// entry there is always ours, whatever the stem happens to be (older releases and the
-/// web portal generator used different names). Everything else is matched by the shared
-/// `vpngate-` prefix so relay caches and state files are never touched.
+/// The VPN Gate cache directory is application-owned, so an `.ovpn` entry there is always
+/// ours, whatever the stem happens to be (older releases used different names). Everything
+/// else is matched by the shared `vpngate-` prefix so relay caches and state files are
+/// never touched.
 pub fn is_profile_artifact_name(name: &str) -> bool {
     if name.is_empty() {
         return false;
@@ -50,8 +49,7 @@ pub fn is_profile_artifact_name(name: &str) -> bool {
     let Some(extension) = Path::new(name).extension().and_then(|ext| ext.to_str()) else {
         return false;
     };
-    let extension = extension.to_ascii_lowercase();
-    PROFILE_EXTENSIONS.contains(&extension.as_str())
+    extension.eq_ignore_ascii_case(PROFILE_EXTENSION)
 }
 
 /// Returns `true` for the credential-bearing files of one Linux L2TP attempt.
@@ -207,8 +205,8 @@ mod tests {
             "vpngate-jp-219.100.37.10.ovpn",
             "vpngate-de-relay.log",
             "openvpn.log",
-            "VPNGate Japan.mobileconfig",
             "relay.ovpn",
+            "relay.OVPN",
         ] {
             assert!(
                 is_profile_artifact_name(name),
@@ -233,18 +231,17 @@ mod tests {
         let paths = temp_paths(tmp.path());
         let ovpn = paths.cache_dir.join("vpngate-jp-1.2.3.4.ovpn");
         let legacy = paths.cache_dir.join("legacy-relay.ovpn");
-        let mobile = paths.cache_dir.join("VPNGate Japan.mobileconfig");
         let log = paths.cache_dir.join(OVPN_LOG_FILE_NAME);
         let cache = paths.cache_dir.join("servers_cache.json");
         let state = paths.cache_dir.join("active_state.json");
-        for path in [&ovpn, &legacy, &mobile, &log, &cache, &state] {
+        for path in [&ovpn, &legacy, &log, &cache, &state] {
             write(path, "fixture");
         }
 
         let removed = purge_vpn_profile_files_in(&[paths.cache_dir.clone()]);
 
-        assert_eq!(removed.len(), 4, "removed: {removed:?}");
-        for path in [&ovpn, &legacy, &mobile, &log] {
+        assert_eq!(removed.len(), 3, "removed: {removed:?}");
+        for path in [&ovpn, &legacy, &log] {
             assert!(!path.exists(), "{} should be gone", path.display());
         }
         for path in [&cache, &state] {
