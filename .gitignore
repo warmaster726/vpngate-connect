@@ -1,6 +1,6 @@
 # ==============================================================================
 # vpngate-connect — Pure-Rust Cross-Platform Desktop Edition
-# Targets: x86_64 Linux, Windows 11 & Intel macOS (no ARM64 / 32-bit)
+# Targets: Linux (x64/ARM64) and Windows 11 (x64/ARM64); no 32-bit or macOS
 # ==============================================================================
 
 # --- 1. Rust & Cargo Build Artifacts ---

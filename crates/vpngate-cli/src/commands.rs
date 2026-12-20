@@ -1352,7 +1352,7 @@ pub fn cmd_doctor(paths: &AppPaths) -> io::Result<i32> {
                 "L2TP Engine  : {YELLOW}MISSING{RESET} — `rasdial.exe` not found"
             )));
         }
-    } else if cfg!(target_os = "linux") {
+    } else {
         let has_xl =
             which_bin("xl2tpd").is_some() || std::path::Path::new("/usr/sbin/xl2tpd").is_file();
         let has_ppp =
@@ -1379,10 +1379,6 @@ pub fn cmd_doctor(paths: &AppPaths) -> io::Result<i32> {
                 "L2TP Engine  : {GREEN}READY{RESET} — Built-In Rust IKEv1/XFRM + xl2tpd + pppd ({fw_note})"
             )));
         }
-    } else {
-        lines.push(Some(format!(
-            "L2TP Engine  : {GREEN}READY{RESET} — Apple `.mobileconfig` profile generator"
-        )));
     }
 
     // 3. OpenVPN stack
@@ -1509,7 +1505,6 @@ fn installer_asset_for(os: &str, arch: &str) -> Option<&'static str> {
         ("linux", "x86_64") => Some("vpngate-installer-linux-x64.AppImage"),
         ("windows", "x86_64") => Some("vpngate-installer-windows-x64.msi"),
         ("windows", "aarch64") => Some("vpngate-installer-windows-arm64.msi"),
-        ("macos", "aarch64") => Some("vpngate-installer-macos-arm64.pkg"),
         _ => None,
     }
 }
@@ -1701,11 +1696,8 @@ mod tests {
             installer_asset_for("linux", "x86_64"),
             Some("vpngate-installer-linux-x64.AppImage")
         );
-        assert_eq!(
-            installer_asset_for("macos", "aarch64"),
-            Some("vpngate-installer-macos-arm64.pkg")
-        );
         assert_eq!(installer_asset_for("linux", "aarch64"), None);
+        assert_eq!(installer_asset_for("macos", "aarch64"), None);
         assert_eq!(installer_asset_for("macos", "x86_64"), None);
     }
 

@@ -256,15 +256,6 @@ fn default_prefix() -> String {
             .display()
             .to_string();
     }
-    #[cfg(target_os = "macos")]
-    {
-        return std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/Users/Shared"))
-            .join("Applications/VPN Gate Connect.app")
-            .display()
-            .to_string();
-    }
     #[cfg(target_os = "linux")]
     {
         return std::env::var_os("HOME")

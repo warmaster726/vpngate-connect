@@ -126,11 +126,8 @@ impl Drop for Journal {
 }
 
 pub fn manifest_relative_path(prefix: &Path) -> &'static str {
-    if cfg!(target_os = "macos") && prefix.ends_with("VPN Gate Connect.app") {
-        "Contents/Resources/vpngate-installer-manifest.json"
-    } else {
-        "share/vpngate/installer-manifest.json"
-    }
+    let _ = prefix;
+    "share/vpngate/installer-manifest.json"
 }
 
 pub fn install_plan<F>(
@@ -696,8 +693,8 @@ mod tests {
     #[test]
     fn install_verify_upgrade_and_uninstall_are_manifest_scoped() {
         let temp = tempdir().unwrap();
-        // macOS exposes temporary directories through /var, a symlink to /private/var.
-        // Resolve the test root so this exercises the real directory tree, not that alias.
+        // Some systems expose temporary directories through a symlinked path (/var on Linux);
+        // resolve the test root so this exercises the real directory tree, not that alias.
         let temp_root = temp.path().canonicalize().unwrap();
         let prefix = temp_root.join("prefix");
         fs::create_dir_all(&prefix).unwrap();
@@ -729,7 +726,7 @@ mod tests {
     #[test]
     fn modified_files_are_preserved_without_force() {
         let temp = tempdir().unwrap();
-        // Match the canonicalized temp-root handling above; /var is a symlink on macOS.
+        // Match the canonicalized temp-root handling above.
         let temp_root = temp.path().canonicalize().unwrap();
         let prefix = temp_root.join("prefix");
         fs::create_dir_all(&prefix).unwrap();

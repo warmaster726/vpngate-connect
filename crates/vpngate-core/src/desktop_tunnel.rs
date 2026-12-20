@@ -26,8 +26,13 @@ use crate::protocol::{
     OpenVpnCompat, ProtocolFilter, SortBy, TargetPlatform, VpnProtocol, WindowsOvpnDriver,
 };
 use crate::server::{VpnServer, filter_by_country, filter_by_protocol, sort_servers};
+use crate::vpn_profiles::{
+    find_vpn_profile_residue, purge_l2tp_scratch_files, purge_vpn_profile_files,
+    write_private_profile,
+};
 
-pub const NM_PROFILE_PREFIX: &str = "vpngate-";
+/// Prefix shared by every VPN Gate profile file and NetworkManager connection name.
+pub const NM_PROFILE_PREFIX: &str = crate::vpn_profiles::PROFILE_PREFIX;
 pub const WIN_VPN_PROFILE_NAME: &str = "VPNGate-L2TP";
 /// Exit status when the user interrupts connect (`Ctrl+C`): rollback done, do not treat as a hard crash.
 pub const INTERRUPTED_EXIT: i32 = 130;
@@ -220,7 +225,7 @@ mod win_ffi {
 
 /// Release-build GUI helper: guarantees the desktop app owns no console window.
 ///
-/// No-op on Linux/macOS, where a process only ever gets a terminal by inheriting one.
+/// No-op on Linux, where a process only ever gets a terminal by inheriting one.
 pub fn detach_console_window() {
     #[cfg(windows)]
     win_ffi::detach_owned_console();
@@ -251,7 +256,7 @@ fn quiet_detached_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 /// Hidden variant of `std::process::Command` used by the browser helper.
-#[cfg(any(target_os = "linux", target_os = "macos", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows"))]
 fn quiet_open_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = quiet_cmd(program);
     cmd.stdin(Stdio::null())
@@ -272,10 +277,6 @@ pub fn open_url_hidden(url: &str) -> bool {
             .spawn()
             .is_ok()
     }
-    #[cfg(target_os = "macos")]
-    {
-        quiet_open_cmd("open").arg(url).spawn().is_ok()
-    }
     #[cfg(target_os = "linux")]
     {
         for opener in ["xdg-open", "gio"] {
@@ -294,7 +295,7 @@ pub fn open_url_hidden(url: &str) -> bool {
         }
         false
     }
-    #[cfg(not(any(target_os = "windows", target_os = "macos", target_os = "linux")))]
+    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
     {
         let _ = url;
         false
@@ -358,8 +359,6 @@ pub fn query_windows_natt_rule() -> Option<u32> {
 pub fn detect_host_os_label() -> String {
     if cfg!(target_os = "windows") {
         "Windows 11".to_string()
-    } else if cfg!(target_os = "macos") {
-        "macOS".to_string()
     } else {
         if let Ok(os_rel) = fs::read_to_string("/etc/os-release") {
             for ln in os_rel.lines() {
@@ -372,14 +371,14 @@ pub fn detect_host_os_label() -> String {
     }
 }
 
-/// Native 64-bit `x86_64` or `aarch64`. Refuse 32-bit hosts and ISA emulation
-/// (Windows-on-ARM x64, macOS Rosetta).
+/// Native 64-bit `x86_64` or `aarch64`. Refuses 32-bit hosts and ISA emulation
+/// (Windows-on-ARM x64).
 pub fn assert_supported_native_host() -> Result<(), String> {
     if host_matches_binary_isa() {
         Ok(())
     } else {
         Err(format!(
-            "VPN Gate Connect desktop requires a native 64-bit {} process (x86_64 or ARM64). 32-bit hardware and ISA emulation (Rosetta / Windows-on-ARM x64) are not supported.",
+            "VPN Gate Connect desktop requires a native 64-bit {} process (x86_64 or ARM64). 32-bit hardware and ISA emulation (Windows-on-ARM x64) are not supported.",
             cpu_isa_label()
         ))
     }
@@ -405,18 +404,7 @@ fn host_matches_binary_isa() -> bool {
             win_ffi::native_processor_is_arm64()
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        #[cfg(target_arch = "x86_64")]
-        {
-            unix_uname_machine_is_x86_64() && !macos_has_arm64_cpu()
-        }
-        #[cfg(target_arch = "aarch64")]
-        {
-            unix_uname_machine_is_aarch64() || macos_has_arm64_cpu()
-        }
-    }
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(unix)]
     {
         #[cfg(target_arch = "x86_64")]
         {
@@ -463,26 +451,6 @@ pub fn machine_is_x86_64(machine: &str) -> bool {
 
 pub fn machine_is_aarch64(machine: &str) -> bool {
     matches!(machine, "aarch64" | "arm64")
-}
-
-#[cfg(target_os = "macos")]
-fn macos_has_arm64_cpu() -> bool {
-    let mut val: i32 = 0;
-    let mut size = std::mem::size_of::<i32>() as libc::size_t;
-    let Ok(name) = std::ffi::CString::new("hw.optional.arm64") else {
-        return true;
-    };
-    // SAFETY: `sysctlbyname` writes an i32 into `val` when the key exists.
-    let rc = unsafe {
-        libc::sysctlbyname(
-            name.as_ptr(),
-            (&raw mut val).cast::<libc::c_void>(),
-            &mut size,
-            std::ptr::null_mut(),
-            0,
-        )
-    };
-    rc == 0 && val == 1
 }
 
 pub fn is_pid_alive(pid: u32) -> bool {
@@ -631,25 +599,6 @@ pub fn get_default_gateway() -> GatewayInfo {
                 };
             }
         }
-    } else if cfg!(target_os = "macos") {
-        if let Ok(out) = quiet_cmd("route")
-            .args(["-n", "get", "default"])
-            .output()
-        {
-            let mut gw = String::new();
-            let mut dev = String::new();
-            for ln in String::from_utf8_lossy(&out.stdout).lines() {
-                let t = ln.trim();
-                if let Some(v) = t.strip_prefix("gateway:") {
-                    gw = v.trim().to_string();
-                } else if let Some(v) = t.strip_prefix("interface:") {
-                    dev = v.trim().to_string();
-                }
-            }
-            if !dev.starts_with("utun") && !dev.starts_with("ppp") {
-                return GatewayInfo { gw, dev };
-            }
-        }
     } else if cfg!(target_os = "windows")
         && let Ok(out) = quiet_cmd("powershell")
             .args([
@@ -709,26 +658,6 @@ pub fn get_ppp_interfaces() -> BTreeMap<String, String> {
 }
 
 pub fn get_tun_interfaces() -> BTreeMap<String, String> {
-    if cfg!(target_os = "macos") {
-        let mut map = BTreeMap::new();
-        if let Ok(out) = quiet_cmd("ifconfig").output() {
-            let mut cur_if = String::new();
-            for ln in String::from_utf8_lossy(&out.stdout).lines() {
-                if !ln.starts_with('\t')
-                    && !ln.starts_with(' ')
-                    && let Some((name, _)) = ln.split_once(':')
-                {
-                    cur_if = name.to_string();
-                } else if cur_if.starts_with("utun")
-                    && let Some(rest) = ln.trim().strip_prefix("inet ")
-                    && let Some(ip) = rest.split_whitespace().next()
-                {
-                    map.insert(cur_if.clone(), ip.to_string());
-                }
-            }
-        }
-        return map;
-    }
     query_linux_ifaces(&["tun", "tap"])
 }
 
@@ -758,6 +687,9 @@ pub fn prune_stale_state_if_dead(paths: &AppPaths) {
         return;
     }
     let _ = fs::remove_file(&paths.active_state);
+    // The recorded session is dead and no tunnel interface survives, so any VPN Gate
+    // L2TP/OpenVPN profile still on disk is residue from a crashed run.
+    let _ = purge_vpn_profile_files(paths);
 }
 
 pub fn find_openvpn_bin() -> Option<PathBuf> {
@@ -778,7 +710,6 @@ pub fn find_openvpn_bin() -> Option<PathBuf> {
         for cand in [
             "/usr/sbin/openvpn",
             "/sbin/openvpn",
-            "/opt/homebrew/sbin/openvpn",
             "/usr/local/sbin/openvpn",
         ] {
             let p = PathBuf::from(cand);
@@ -1188,45 +1119,58 @@ fn stop_ikev1_daemon_and_xfrm(paths: &AppPaths) {
     let _ = fs::remove_file(&paths.ikev1_state);
 }
 
-/// Deletes leftover VPN Gate L2TP / OpenVPN profile files from the app cache.
-fn purge_cached_ovpn_files(
+/// Deletes every VPN Gate L2TP / OpenVPN profile artefact from the app cache.
+///
+/// A disconnect must leave the device without a VPN Gate profile: the patched `.ovpn`
+/// config and the OpenVPN log are both removed, and a file the OS still holds open is
+/// reported instead of being silently kept.
+fn purge_cached_vpn_profiles(
     paths: &AppPaths,
     quiet: bool,
     on_progress: &mut impl FnMut(ProgressEvent),
 ) {
-    let Ok(rd) = fs::read_dir(&paths.cache_dir) else {
-        return;
-    };
-    for ent in rd.flatten() {
-        let name = ent.file_name();
-        let n = name.to_string_lossy();
-        let drop_it = n == "openvpn.log"
-            || (n.starts_with(NM_PROFILE_PREFIX) && (n.ends_with(".ovpn") || n.ends_with(".log")));
-        if drop_it {
-            if !quiet {
-                on_progress(ProgressEvent::Info(format!(
-                    "Removing leftover OpenVPN profile: {n}"
-                )));
-            }
-            let _ = fs::remove_file(ent.path());
+    let removed = purge_vpn_profile_files(paths);
+    if !quiet {
+        for path in &removed {
+            on_progress(ProgressEvent::Info(format!(
+                "Removing VPN Gate profile artefact: {}",
+                path.display()
+            )));
         }
+    }
+    let residue = find_vpn_profile_residue(paths);
+    if !residue.is_empty() {
+        let listing = residue
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        on_progress(ProgressEvent::Warn(format!(
+            "VPN Gate profile residue is still on disk ({} file(s)): {listing}. \
+             Close any program holding it open and run `vpngate disconnect` again.",
+            residue.len()
+        )));
     }
 }
 
 /// Removes the Windows native L2TP connection object after rasdial disconnect.
+///
+/// `Remove-VpnConnection` drops the RAS phonebook entry (which stores the relay address and
+/// the VPN Gate PSK), and the credential-manager sweeps delete anything a previous release
+/// cached with `-RememberCredential`, so no L2TP profile or credential survives a disconnect.
 fn purge_windows_l2tp_profile(quiet: bool, on_progress: &mut impl FnMut(ProgressEvent)) {
     if !cfg!(target_os = "windows") {
         return;
     }
     if !quiet {
         on_progress(ProgressEvent::Info(format!(
-            "Removing Windows L2TP profile '{WIN_VPN_PROFILE_NAME}' ..."
+            "Removing Windows L2TP profile '{WIN_VPN_PROFILE_NAME}' and its saved credentials ..."
         )));
     }
     let ps = format!(
         "foreach ($scope in @($false, $true)) {{ \
            Get-VpnConnection -Name '{WIN_VPN_PROFILE_NAME}' -AllUserConnection:$scope -ErrorAction SilentlyContinue \
-             | Remove-VpnConnection -Force -ErrorAction SilentlyContinue \
+             | Remove-VpnConnection -Force -AllUserConnection:$scope -ErrorAction SilentlyContinue \
          }}"
     );
     let _ = quiet_cmd("powershell")
@@ -1234,6 +1178,17 @@ fn purge_windows_l2tp_profile(quiet: bool, on_progress: &mut impl FnMut(Progress
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+    for target in [
+        WIN_VPN_PROFILE_NAME.to_string(),
+        format!("Domain:target={WIN_VPN_PROFILE_NAME}"),
+        format!("RasCredentials:target={WIN_VPN_PROFILE_NAME}"),
+    ] {
+        let _ = quiet_cmd("cmdkey")
+            .arg(format!("/delete:{target}"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
 }
 
 /// Tears down any active or partial VPN session silently.
@@ -1292,7 +1247,7 @@ pub fn cleanup_existing_vpn_with_progress(
                 .status();
             let _ = fs::remove_file(&paths.l2tp_route);
         }
-        purge_cached_ovpn_files(paths, quiet, &mut on_progress);
+        purge_cached_vpn_profiles(paths, quiet, &mut on_progress);
         return;
     }
 
@@ -1340,7 +1295,7 @@ pub fn cleanup_existing_vpn_with_progress(
         std::thread::sleep(Duration::from_millis(400));
     }
     let _ = fs::remove_file(&paths.ovpn_pid);
-    purge_cached_ovpn_files(paths, quiet, &mut on_progress);
+    purge_cached_vpn_profiles(paths, quiet, &mut on_progress);
 
     if is_root_or_admin() {
         if paths.l2tp_resolv_bak.exists() {
@@ -1384,15 +1339,12 @@ pub fn cleanup_existing_vpn_with_progress(
                     .stdout(Stdio::null())
                     .stderr(Stdio::null())
                     .status();
-            } else if cfg!(target_os = "macos") {
-                let _ = quiet_cmd("route")
-                    .args(["-n", "delete", "-host", &rt.server_ip])
-                    .stdout(Stdio::null())
-                    .stderr(Stdio::null())
-                    .status();
             }
             let _ = fs::remove_file(&paths.l2tp_route);
         }
+        // L2TP scratch files carry the VPN Gate credentials (`ppp-options`) and the relay
+        // endpoint (`xl2tpd.conf`); they go before the (now idle) run directory is dropped.
+        let _ = purge_l2tp_scratch_files(paths);
         let _ = fs::remove_dir_all(&paths.l2tp_run_dir);
 
         if full_teardown {
@@ -1685,8 +1637,8 @@ pub async fn connect_l2tp_windows(
          }}; \
          Start-Service PolicyAgent, IKEEXT, RasMan -ErrorAction SilentlyContinue; \
          $ex = Get-VpnConnection -Name '{WIN_VPN_PROFILE_NAME}' -ErrorAction SilentlyContinue; \
-         if ($null -ne $ex) {{ Set-VpnConnection -Name '{WIN_VPN_PROFILE_NAME}' -ServerAddress '{}' -TunnelType L2tp -L2tpPsk 'vpn' -AuthenticationMethod Pap,Chap,MSChapv2 -EncryptionLevel Optional -SplitTunneling:$false -RememberCredential -Force | Out-Null }} \
-         else {{ Add-VpnConnection -Name '{WIN_VPN_PROFILE_NAME}' -ServerAddress '{}' -TunnelType L2tp -L2tpPsk 'vpn' -AuthenticationMethod Pap,Chap,MSChapv2 -EncryptionLevel Optional -SplitTunneling:$false -RememberCredential -Force | Out-Null }}",
+         if ($null -ne $ex) {{ Set-VpnConnection -Name '{WIN_VPN_PROFILE_NAME}' -ServerAddress '{}' -TunnelType L2tp -L2tpPsk 'vpn' -AuthenticationMethod Pap,Chap,MSChapv2 -EncryptionLevel Optional -SplitTunneling:$false -Force | Out-Null }} \
+         else {{ Add-VpnConnection -Name '{WIN_VPN_PROFILE_NAME}' -ServerAddress '{}' -TunnelType L2tp -L2tpPsk 'vpn' -AuthenticationMethod Pap,Chap,MSChapv2 -EncryptionLevel Optional -SplitTunneling:$false -Force | Out-Null }}",
         server.ip, server.ip
     );
     let _ = quiet_cmd("powershell")
@@ -1830,7 +1782,8 @@ fn ensure_linux_openvpn_split_default(dev: &str) {
     }
 }
 
-/// Connects OpenVPN on Desktop (`nmcli` optional on Linux, plus direct `openvpn` daemon across Linux/macOS/Windows).
+/// Connects OpenVPN on Desktop (`nmcli` optional on Linux, plus the direct `openvpn` daemon
+/// on Linux and Windows).
 pub async fn connect_openvpn_desktop(
     paths: &AppPaths,
     server: &VpnServer,
@@ -1856,9 +1809,11 @@ pub async fn connect_openvpn_desktop(
         server.country_short.to_ascii_lowercase(),
         server.hostname
     );
+    // Profiles from an earlier attempt are never reused or left behind; the new one is the
+    // only VPN Gate OpenVPN profile on the device until this tunnel is torn down.
+    let _ = purge_vpn_profile_files(paths);
     let ovpn_path = paths.cache_dir.join(format!("{profile_name}.ovpn"));
-    fs::write(&ovpn_path, patched).map_err(|e| e.to_string())?;
-    fix_owner(&ovpn_path);
+    write_private_profile(&ovpn_path, &patched).map_err(|e| e.to_string())?;
 
     if cfg!(target_os = "linux") {
         ensure_linux_tun_device();
@@ -2539,7 +2494,7 @@ async fn engage_candidates_body(
                         )
                         .await
                         .map(|d| (d, "win-ras-l2tp".to_string()))
-                    } else if cfg!(target_os = "linux") {
+                    } else {
                         connect_l2tp_linux_builtin(
                             paths,
                             srv,
@@ -2552,11 +2507,6 @@ async fn engage_candidates_body(
                             let label = format!("builtin-xfrm-{d}");
                             (d, label)
                         })
-                    } else {
-                        Err(
-                            "Automated L2TP on macOS uses Apple profile; falling back to OpenVPN"
-                                .to_string(),
-                        )
                     };
 
                     match res {

@@ -56,17 +56,6 @@ pub fn target_home(options: &CommonArgs) -> PathBuf {
             return home;
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(user) = env::var_os("SUDO_USER") {
-            if let Some(home) = lookup_user_home(&user.to_string_lossy()) {
-                return home;
-            }
-        }
-        if let Some(home) = active_console_home() {
-            return home;
-        }
-    }
     user_home().unwrap_or_else(|| env::temp_dir())
 }
 
@@ -89,10 +78,6 @@ pub fn cache_directory(options: &CommonArgs) -> PathBuf {
                 .unwrap_or_else(|| home.join("AppData/Local"))
         };
         return local.join("vpngate");
-    }
-    #[cfg(target_os = "macos")]
-    {
-        return home.join("Library/Caches/vpngate");
     }
     #[cfg(target_os = "linux")]
     {
@@ -138,7 +123,6 @@ where
     }
     match current_os() {
         "linux" => finish_linux_install(options, prefix, report)?,
-        "macos" => finish_macos_install(options, prefix, report)?,
         "windows" => finish_windows_install(options, prefix, report)?,
         _ => bail!("host integration is unsupported on this OS"),
     }
@@ -154,7 +138,6 @@ where
     }
     match current_os() {
         "linux" => finish_linux_uninstall(options, prefix, report),
-        "macos" => finish_macos_uninstall(options, prefix, report),
         "windows" => finish_windows_uninstall(options, prefix, report),
         _ => bail!("host integration is unsupported on this OS"),
     }
@@ -163,8 +146,6 @@ where
 fn current_os() -> &'static str {
     if cfg!(target_os = "windows") {
         "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
     } else {
         "linux"
     }
@@ -190,7 +171,7 @@ fn user_home() -> Option<PathBuf> {
     }
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn lookup_user_home(user: &str) -> Option<PathBuf> {
     let user = std::ffi::CString::new(user).ok()?;
     let entry = unsafe { libc::getpwnam(user.as_ptr()) };
@@ -200,29 +181,6 @@ fn lookup_user_home(user: &str) -> Option<PathBuf> {
     let home = unsafe { std::ffi::CStr::from_ptr((*entry).pw_dir) }
         .to_string_lossy()
         .into_owned();
-    let path = PathBuf::from(home);
-    path.is_absolute().then_some(path)
-}
-
-#[cfg(target_os = "macos")]
-fn active_console_home() -> Option<PathBuf> {
-    let user = quiet_command("/usr/bin/stat")
-        .args(["-f", "%Su", "/dev/console"])
-        .output()
-        .ok()?;
-    let user = String::from_utf8_lossy(&user.stdout).trim().to_string();
-    if user.is_empty() || matches!(user.as_str(), "root" | "loginwindow" | "_mbsetupuser") {
-        return None;
-    }
-    let output = quiet_command("/usr/bin/dscl")
-        .args([".", "-read", &format!("/Users/{user}"), "NFSHomeDirectory"])
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let line = String::from_utf8_lossy(&output.stdout);
-    let home = line.strip_prefix("NFSHomeDirectory: ")?.trim();
     let path = PathBuf::from(home);
     path.is_absolute().then_some(path)
 }
@@ -325,7 +283,6 @@ where
 {
     match current_os() {
         "linux" => cleanup_linux(options, prefix, installing, report),
-        "macos" => cleanup_macos(options, prefix, installing, report),
         "windows" => cleanup_windows(options, prefix, installing, report),
         _ => bail!("host cleanup is unsupported on this OS"),
     }
@@ -459,113 +416,6 @@ where
 
     if !installing && options.purge_packages {
         purge_xl2tpd(options, report);
-    }
-    Ok(())
-}
-
-fn cleanup_macos<F>(options: &CommonArgs, prefix: &Path, installing: bool, report: &F) -> Result<()>
-where
-    F: Fn(String) + ?Sized,
-{
-    let cache = cache_directory(options);
-    let root_cache = PathBuf::from("/root/.cache/vpngate");
-    let markers = [
-        "active_state.json",
-        "openvpn.pid",
-        "monitor.pid",
-        "ikev1.pid",
-    ];
-    let has_session = Path::new("/run/vpngate-l2tp").exists()
-        || [&cache, &root_cache]
-            .iter()
-            .any(|dir| markers.iter().any(|name| dir.join(name).exists()));
-    let cli = system_prefix().join("bin/vpngate");
-    if has_session && installed_client_is_safe(&system_prefix(), &cli) {
-        if options.dry_run {
-            report(format!(
-                "[plan] Disconnect active VPN Gate session using {}.",
-                cli.display()
-            ));
-        } else {
-            let cache_env = cache.to_string_lossy().into_owned();
-            match run_as_target_user(
-                options,
-                &cli,
-                &["--cache-dir", cache_env.as_str(), "disconnect"],
-                &[("VPNGATE_CACHE_DIR", cache_env.as_str())],
-            ) {
-                Ok(output) if output.status.success() => {
-                    report_output(&output, report);
-                    report(
-                        "[ok] Asked the installed VPN Gate CLI to disconnect any active session."
-                            .to_string(),
-                    );
-                }
-                Ok(output) => {
-                    report_output(&output, report);
-                    report("[warn] Legacy client disconnect did not complete.".to_string());
-                }
-                Err(error) => report(format!(
-                    "[warn] Legacy client disconnect did not complete: {error}"
-                )),
-            }
-        }
-    } else if options.dry_run {
-        report("[plan] Check for an active VPN Gate session and disconnect it before changing installed files.".to_string());
-    }
-
-    let home = target_home(options);
-    let mut files = vec![
-        PathBuf::from("/usr/local/bin/vpngate.py"),
-        PathBuf::from("/usr/local/bin/vpngate.ps1"),
-        PathBuf::from("/usr/local/bin/vpngate-launcher"),
-        PathBuf::from("/usr/local/bin/vpngate-launcher.py"),
-        PathBuf::from("/root/.local/bin/vpngate"),
-        PathBuf::from("/root/.local/bin/vpngate-gui"),
-        PathBuf::from("/root/.local/bin/vpngate.py"),
-        PathBuf::from("/root/.local/bin/vpngate-launcher"),
-        PathBuf::from("/root/.local/bin/vpngate-launcher.py"),
-        PathBuf::from("/root/.local/share/applications/vpngate.desktop"),
-        PathBuf::from("/root/.local/share/applications/vpngate-gui.desktop"),
-        home.join(".local/bin/vpngate"),
-        home.join(".local/bin/vpngate-gui"),
-        home.join(".local/bin/vpngate.py"),
-        home.join(".local/bin/vpngate-launcher"),
-        home.join(".local/bin/vpngate-launcher.py"),
-        home.join(".local/share/applications/vpngate.desktop"),
-        home.join(".local/share/applications/vpngate-gui.desktop"),
-    ];
-    if !manifest_path_exists(prefix) {
-        files.extend(legacy_macos_current_files(prefix));
-    }
-    if installing {
-        files.push(home.join(".cargo/bin/vpngate"));
-    } else {
-        files.extend([
-            cache.clone(),
-            home.join("Library/Caches/vpngate"),
-            home.join(".config/vpngate"),
-            root_cache.clone(),
-            PathBuf::from("/root/.config/vpngate"),
-        ]);
-    }
-    for path in files {
-        let recursive = path.ends_with("vpngate") && (path == cache || path == root_cache)
-            || path.ends_with("Caches/vpngate")
-            || path.ends_with(".config/vpngate");
-        remove_known_path(
-            options,
-            &path,
-            report,
-            "legacy VPN Gate artifact or app state",
-            recursive,
-        );
-    }
-    if installing {
-        cleanup_transient_cache(options, &cache, report);
-        cleanup_transient_cache(options, &root_cache, report);
-    } else if options.purge_packages {
-        report("[skip] --purge-packages applies to Linux xl2tpd only; macOS Homebrew packages are left installed.".to_string());
     }
     Ok(())
 }
@@ -727,14 +577,6 @@ fn legacy_current_files(prefix: &Path) -> Vec<PathBuf> {
         )));
     }
     files
-}
-
-fn legacy_macos_current_files(prefix: &Path) -> Vec<PathBuf> {
-    vec![
-        prefix.join("bin/vpngate"),
-        prefix.join("bin/vpngate-gui"),
-        prefix.join("share/vpngate/LICENSE"),
-    ]
 }
 
 fn manifest_path_exists(prefix: &Path) -> bool {
@@ -1256,41 +1098,6 @@ where
             report("[warn] No supported Linux package manager was detected; install VPN runtime dependencies manually.".to_string());
         }
     }
-    #[cfg(target_os = "macos")]
-    {
-        if options.skip_openvpn {
-            report("[skip] OpenVPN installation was disabled with --skip-openvpn.".to_string());
-        } else if let Some(brew) = find_program("brew").or_else(|| {
-            ["/opt/homebrew/bin/brew", "/usr/local/bin/brew"]
-                .iter()
-                .map(PathBuf::from)
-                .find(|path| path.is_file())
-        }) {
-            let user = target_user(options);
-            if options.dry_run {
-                report(format!(
-                    "[plan] As the target user, check Homebrew for OpenVPN and install it with: {} install openvpn",
-                    brew.display()
-                ));
-            } else {
-                let list = run_as_target_user(options, &brew, &["list", "openvpn"], &[]);
-                if list.as_ref().is_ok_and(|output| output.status.success()) {
-                    report("[ok] OpenVPN is already installed via Homebrew.".to_string());
-                } else if user.is_some() {
-                    let output = run_as_target_user(options, &brew, &["install", "openvpn"], &[])?;
-                    report_output(&output, report);
-                    ensure!(
-                        output.status.success(),
-                        "Homebrew could not install OpenVPN"
-                    );
-                } else {
-                    report("[skip] No active console user was found; Homebrew/OpenVPN provisioning was skipped.".to_string());
-                }
-            }
-        } else {
-            report("[skip] Homebrew was not detected; install OpenVPN manually if the client requires it.".to_string());
-        }
-    }
     #[cfg(windows)]
     {
         if options.skip_openvpn {
@@ -1426,13 +1233,6 @@ where
     run_doctor(options, prefix, report)
 }
 
-fn finish_macos_install<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
-where
-    F: Fn(String) + ?Sized,
-{
-    run_doctor(options, prefix, report)
-}
-
 fn finish_windows_install<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
 where
     F: Fn(String) + ?Sized,
@@ -1459,10 +1259,6 @@ where
 {
     let cli = if cfg!(windows) {
         prefix.join("vpngate.exe")
-    } else if cfg!(target_os = "macos") && prefix == Path::new("/usr/local") {
-        prefix.join("bin/vpngate")
-    } else if cfg!(target_os = "macos") {
-        prefix.join("Contents/MacOS/vpngate")
     } else {
         prefix.join("bin/vpngate")
     };
@@ -1481,19 +1277,13 @@ where
         return Ok(());
     }
     let cache = cache_directory(options);
-    let cache_path = cache.to_string_lossy().to_string();
-    let doctor_args = ["--headless", "--cache-dir", cache_path.as_str(), "doctor"];
-    let result = if cfg!(target_os = "macos") && is_root() {
-        run_as_target_user(options, &cli, &doctor_args, &[])
-    } else {
-        let mut command = quiet_command(&cli);
-        command
-            .args(["--headless", "--cache-dir"])
-            .arg(&cache)
-            .arg("doctor")
-            .env("VPNGATE_CACHE_DIR", &cache);
-        command.output().map_err(anyhow::Error::from)
-    };
+    let mut command = quiet_command(&cli);
+    command
+        .args(["--headless", "--cache-dir"])
+        .arg(&cache)
+        .arg("doctor")
+        .env("VPNGATE_CACHE_DIR", &cache);
+    let result = command.output().map_err(anyhow::Error::from);
     match result {
         Ok(output) if output.status.success() => report_output(&output, report),
         Ok(output) => {
@@ -1582,31 +1372,6 @@ where
         checks,
         options.dry_run,
         "zero remaining VPN Gate binaries, launchers, desktop entries, icons, runtime state, and standard cache/config directories",
-        report,
-    )
-}
-
-fn finish_macos_uninstall<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
-where
-    F: Fn(String) + ?Sized,
-{
-    let checks = vec![
-        prefix.join("bin/vpngate"),
-        prefix.join("bin/vpngate-gui"),
-        prefix.join("share/vpngate/LICENSE"),
-        prefix.join(manifest_relative_path(prefix)),
-        cache_directory(options),
-        target_home(options).join("Library/Caches/vpngate"),
-        target_home(options).join(".config/vpngate"),
-        PathBuf::from("/root/.cache/vpngate"),
-        PathBuf::from("/root/.config/vpngate"),
-        PathBuf::from("/usr/local/bin/vpngate.py"),
-        PathBuf::from("/usr/local/bin/vpngate-launcher"),
-    ];
-    verify_absent_paths(
-        checks,
-        options.dry_run,
-        "zero remaining VPN Gate binaries, legacy launchers, installer inventory, and standard cache/config directories",
         report,
     )
 }
@@ -1878,69 +1643,6 @@ fn find_program(name: &str) -> Option<PathBuf> {
         }
     }
     None
-}
-
-fn run_as_target_user(
-    options: &CommonArgs,
-    program: &Path,
-    args: &[&str],
-    extra: &[(&str, &str)],
-) -> Result<Output> {
-    #[cfg(not(target_os = "macos"))]
-    let _ = options;
-
-    #[cfg(target_os = "macos")]
-    if is_root() {
-        if let Some(user) = target_user(options) {
-            let home = target_home(options);
-            let mut command = quiet_command("/usr/bin/sudo");
-            command
-                .arg("-u")
-                .arg(user)
-                .arg("env")
-                .arg(format!("HOME={}", home.display()));
-            for (name, value) in extra {
-                command.arg(format!("{name}={value}"));
-            }
-            command.arg(program).args(args);
-            return command
-                .output()
-                .context("could not run command as the macOS console user");
-        }
-    }
-    let mut command = quiet_command(program);
-    command.args(args);
-    for (name, value) in extra {
-        command.env(name, value);
-    }
-    command
-        .output()
-        .with_context(|| format!("could not start {}", program.display()))
-}
-
-#[cfg(target_os = "macos")]
-fn target_user(options: &CommonArgs) -> Option<String> {
-    if let Some(user) = env::var_os("SUDO_USER").filter(|value| value != "root") {
-        return Some(user.to_string_lossy().to_string());
-    }
-    #[cfg(target_os = "macos")]
-    {
-        if let Ok(output) = quiet_command("/usr/bin/stat")
-            .args(["-f", "%Su", "/dev/console"])
-            .output()
-        {
-            let user = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !user.is_empty() && !matches!(user.as_str(), "root" | "loginwindow" | "_mbsetupuser")
-            {
-                return Some(user);
-            }
-        }
-    }
-    options
-        .target_home
-        .as_ref()
-        .and_then(|path| path.file_name())
-        .map(|name| name.to_string_lossy().to_string())
 }
 
 #[cfg(windows)]

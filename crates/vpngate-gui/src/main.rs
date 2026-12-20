@@ -1,6 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
+#[cfg(target_os = "macos")]
+compile_error!(
+    "VPN Gate Connect desktop no longer supports macOS. Build vpngate-gui for Linux (x86_64/aarch64) or Windows (x86_64/aarch64); Apple devices are served by the web profile portal."
+);
+
 use std::collections::{HashSet, VecDeque};
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
@@ -29,8 +34,8 @@ use vpngate_core::{
 };
 
 /// `CREATE_NO_WINDOW`: the GUI owns no console, so every helper it launches (`vpngate`,
-/// `pkexec`, `osascript`) must be created without one instead of letting Windows allocate
-/// and flash a console window for each call.
+/// `pkexec`) must be created without one instead of letting Windows allocate and flash a
+/// console window for each call.
 #[cfg(windows)]
 const WIN_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -2403,11 +2408,6 @@ fn resolve_cli_binary() -> (Option<PathBuf>, Option<String>) {
     }
     #[cfg(target_os = "linux")]
     candidates.push(PathBuf::from("/usr/local/bin/vpngate"));
-    #[cfg(target_os = "macos")]
-    {
-        candidates.push(PathBuf::from("/usr/local/bin/vpngate"));
-        candidates.push(PathBuf::from("/opt/homebrew/bin/vpngate"));
-    }
 
     let mut seen = HashSet::new();
     for path in candidates {
@@ -2548,31 +2548,6 @@ fn build_cli_command(
         return command;
     }
 
-    #[cfg(target_os = "macos")]
-    if requires_privilege && !is_root_or_admin() {
-        let (uid, gid, user) = unix_identity();
-        let mut shell_words = vec![
-            "/usr/bin/env".to_string(),
-            format!("SUDO_UID={uid}"),
-            format!("SUDO_GID={gid}"),
-            format!("SUDO_USER={user}"),
-            cli_binary.display().to_string(),
-        ];
-        shell_words.extend(cli_args);
-        let shell_line = shell_words
-            .iter()
-            .map(|word| shell_quote(word))
-            .collect::<Vec<_>>()
-            .join(" ");
-        let apple_script = format!(
-            "do shell script \"{}\" with administrator privileges",
-            applescript_escape(&shell_line)
-        );
-        let mut command = Command::new("/usr/bin/osascript");
-        command.args(["-e", &apple_script]);
-        return command;
-    }
-
     let mut command = Command::new(cli_binary);
     command.args(&cli_args);
     command
@@ -2671,10 +2646,10 @@ where
     })
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn unix_identity() -> (String, String, String) {
-    // `id` only ever runs on Linux/macOS (this module is cfg'd to those targets); neither OS
-    // has console windows, so no creation flags are involved here.
+    // `id` only ever runs on the Linux target (this fn is cfg'd to it); Linux has no console
+    // windows, so no creation flags are involved here.
     fn query(flag: &str) -> String {
         Command::new("id")
             .arg(flag)
@@ -2685,16 +2660,6 @@ fn unix_identity() -> (String, String, String) {
             .unwrap_or_default()
     }
     (query("-u"), query("-g"), query("-un"))
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn shell_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
-fn applescript_escape(value: &str) -> String {
-    value.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
 fn strip_ansi(text: &str) -> String {
@@ -3055,13 +3020,5 @@ mod tests {
     #[test]
     fn console_output_is_sanitized_before_rendering() {
         assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m"), "red");
-    }
-
-    #[test]
-    fn terminal_arguments_are_escaped_for_windows_and_macos() {
-        use super::{applescript_escape, shell_quote};
-        assert_eq!(shell_quote("plain"), "'plain'");
-        assert_eq!(shell_quote("a'b"), "'a'\\''b'");
-        assert_eq!(applescript_escape("\""), "\\\"");
     }
 }

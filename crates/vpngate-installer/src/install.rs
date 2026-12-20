@@ -8,8 +8,6 @@ use crate::cli::{CommonArgs, InstallArgs, UninstallArgs, VerifyArgs};
 use crate::client_package;
 use crate::host;
 use crate::process;
-#[cfg(target_os = "macos")]
-use crate::process::quiet_command;
 use crate::transaction::{
     PlannedFile, install_plan, manifest_relative_path, uninstall as uninstall_files, verify_install,
 };
@@ -130,26 +128,9 @@ fn validate_host() -> Result<()> {
         matches!(arch, "x86_64" | "aarch64"),
         "VPN Gate Connect supports native x86_64 and ARM64; this installer is running on {arch}"
     );
-    #[cfg(target_os = "macos")]
-    {
-        let output = quiet_command("/usr/sbin/sysctl")
-            .args(["-in", "sysctl.proc_translated"])
-            .output();
-        if output.is_ok_and(|output| {
-            output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "1"
-        }) {
-            bail!(
-                "running an x86_64 installer under Rosetta is not supported; download the native ARM64 package"
-            );
-        }
-    }
     ensure!(
-        cfg!(any(
-            target_os = "windows",
-            target_os = "macos",
-            target_os = "linux"
-        )),
-        "VPN Gate Connect supports Windows, Linux, and macOS only"
+        cfg!(any(target_os = "windows", target_os = "linux")),
+        "VPN Gate Connect supports Windows and Linux only"
     );
     Ok(())
 }
@@ -159,12 +140,6 @@ fn install_prefix(options: &CommonArgs) -> Result<PathBuf> {
         prefix.clone()
     } else if cfg!(target_os = "windows") {
         host::system_prefix()
-    } else if cfg!(target_os = "macos") {
-        if options.user_only {
-            host::target_home(options).join("Applications/VPN Gate Connect.app")
-        } else {
-            PathBuf::from("/usr/local")
-        }
     } else if options.user_only {
         host::target_home(options).join(".local")
     } else {
@@ -227,25 +202,7 @@ fn validate_prefix_scope(prefix: &Path, allow_system_prefix: bool) -> Result<()>
     .filter_map(std::env::var_os)
     .map(PathBuf::from)
     .collect();
-    #[cfg(target_os = "macos")]
-    let protected_roots: Vec<PathBuf> = [
-        "/usr",
-        "/bin",
-        "/sbin",
-        "/lib",
-        "/lib64",
-        "/etc",
-        "/opt",
-        "/var",
-        "/Applications",
-        "/Library",
-        "/System",
-        "/private/var",
-    ]
-    .iter()
-    .map(PathBuf::from)
-    .collect();
-    #[cfg(all(not(windows), not(target_os = "macos")))]
+    #[cfg(not(windows))]
     let protected_roots: Vec<PathBuf> = [
         "/usr", "/bin", "/sbin", "/lib", "/lib64", "/etc", "/opt", "/var",
     ]
@@ -381,52 +338,6 @@ fn create_plan(
             false,
         )?;
     }
-    #[cfg(target_os = "macos")]
-    {
-        if prefix.ends_with("VPN Gate Connect.app") {
-            add_source(&mut files, &binaries.cli, "Contents/MacOS/vpngate", true)?;
-            add_source(
-                &mut files,
-                &binaries.gui,
-                "Contents/MacOS/vpngate-gui",
-                true,
-            )?;
-            add_source(
-                &mut files,
-                &package_root.join("assets/vpngate.svg"),
-                "Contents/Resources/vpngate.svg",
-                false,
-            )?;
-            add_source(
-                &mut files,
-                &package_root.join("assets/vpngate-512.png"),
-                "Contents/Resources/vpngate-512.png",
-                false,
-            )?;
-            add_source(
-                &mut files,
-                &package_root.join("LICENSE"),
-                "Contents/Resources/LICENSE",
-                false,
-            )?;
-            add_contents(
-                &mut files,
-                "Contents/Info.plist",
-                mac_info_plist(client_package::client_version()).into_bytes(),
-                false,
-            );
-            add_contents(&mut files, "Contents/PkgInfo", b"APPL????".to_vec(), false);
-        } else {
-            add_source(&mut files, &binaries.cli, "bin/vpngate", true)?;
-            add_source(&mut files, &binaries.gui, "bin/vpngate-gui", true)?;
-            add_source(
-                &mut files,
-                &package_root.join("LICENSE"),
-                "share/vpngate/LICENSE",
-                false,
-            )?;
-        }
-    }
     #[cfg(target_os = "linux")]
     {
         add_source(&mut files, &binaries.cli, "bin/vpngate", true)?;
@@ -485,7 +396,7 @@ fn add_source(
     Ok(())
 }
 
-#[cfg(any(target_os = "linux", target_os = "macos"))]
+#[cfg(target_os = "linux")]
 fn add_contents(files: &mut Vec<PlannedFile>, relative: &str, contents: Vec<u8>, executable: bool) {
     files.push(PlannedFile {
         relative_path: relative.to_string(),
@@ -541,22 +452,6 @@ fn collect_linux_icons(package_root: &Path, files: &mut Vec<PlannedFile>) -> Res
 #[cfg(target_os = "linux")]
 fn desktop_exec_quote(value: &str) -> String {
     format!("\"{}\"", value.replace('\\', "\\\\").replace('"', "\\\""))
-}
-
-#[cfg(target_os = "macos")]
-fn mac_info_plist(version: &str) -> String {
-    r#"<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0"><dict>
-<key>CFBundleExecutable</key><string>vpngate-gui</string>
-<key>CFBundleIdentifier</key><string>net.vpngate.connect</string>
-<key>CFBundleName</key><string>VPN Gate Connect</string>
-<key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleVersion</key><string>{version}</string>
-<key>LSMinimumSystemVersion</key><string>12.0</string>
-</dict></plist>
-"#
-    .replace("{version}", version)
 }
 
 #[cfg(all(test, target_os = "linux"))]
