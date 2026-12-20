@@ -2,11 +2,11 @@
 
 ## Supported Versions
 
-Security fixes are developed against the active **`main`** branch. The checked-in desktop version is **`0.5.7`** (`assets/desktop-version.txt`). Security fixes are not backported to older releases unless a release announcement explicitly says otherwise. **`develop`** and other unmerged branches are not supported security lines.
+Security fixes are developed against the active **`main`** branch. The checked-in desktop version is **`0.5.8`** (`assets/desktop-version.txt`). Security fixes are not backported to older releases unless a release announcement explicitly says otherwise. **`develop`** and other unmerged branches are not supported security lines.
 
 | Code line | Status | Security fixes |
 | :--- | :--- | :--- |
-| **`main`** (checked-in version `0.5.7`) | Active | Yes |
+| **`main`** (checked-in version `0.5.8`) | Active | Yes |
 | **`develop`** | Integration | No, until merged to `main` |
 | Older release artifacts | Unsupported by default | No, unless explicitly announced |
 

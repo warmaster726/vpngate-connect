@@ -468,7 +468,7 @@ mod tests {
     #[test]
     fn versioned_release_assets_use_the_desktop_version_tag() {
         let version = client_version();
-        assert_eq!(version, "0.5.7");
+        assert_eq!(version, "0.5.8");
         assert_eq!(
             release_asset_url(version, "windows-x64").unwrap(),
             format!(

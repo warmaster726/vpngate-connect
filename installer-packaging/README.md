@@ -1,6 +1,6 @@
 # Direct Desktop platform installers
 
-Version **0.5.7** installers embed the prebuilt `vpngate-gui` desktop application and its companion `vpngate` CLI for Windows x64, Windows ARM64, and Linux x64. Each platform installer installs those binaries directly and creates or provides the normal application entry point that launches the GUI. **The installed product is VPN Gate Connect itself—not a separate installer app.** Installation does not download a client archive, fetch source, provision a Rust/MinGW toolchain, or compile the app on the target machine.
+Version **0.5.8** installers embed the prebuilt `vpngate-gui` desktop application and its companion `vpngate` CLI for Windows x64, Windows ARM64, and Linux x64. Each platform installer installs those binaries directly and creates or provides the normal application entry point that launches the GUI. **The installed product is VPN Gate Connect itself—not a separate installer app.** Installation does not download a client archive, fetch source, provision a Rust/MinGW toolchain, or compile the app on the target machine.
 
 ## Installed application
 
@@ -21,7 +21,7 @@ Each target still publishes its direct installer file plus an optional standalon
 
 The archives are for separate manual or tooling use; **platform installers never fetch them during installation**. Each archive contains the prebuilt CLI, GUI, icons, license, and a `package.json` manifest with the desktop version, target family, and per-file SHA-256 hashes.
 
-The checked-in version in `assets/desktop-version.txt` is the single source for installer package versions, archive metadata, and release tags. The release tag is the bare version (`0.5.7`, without a `v` prefix). The build workflow requires the input version to match the desktop, workspace Cargo, and GUI crate versions; it does not rewrite those files.
+The checked-in version in `assets/desktop-version.txt` is the single source for installer package versions, archive metadata, and release tags. The release tag is the bare version (`0.5.8`, without a `v` prefix). The build workflow requires the input version to match the desktop, workspace Cargo, and GUI crate versions; it does not rewrite those files.
 
 ## Build, test, and publish
 

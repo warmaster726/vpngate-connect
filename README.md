@@ -75,7 +75,7 @@ The release workflow verifies that the tag matches the checked-in version and po
 
 ### Download a platform installer
 
-Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.7`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
+Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.8`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
 
 Available installers:
 
