@@ -25,6 +25,7 @@ pub mod profile;
 pub mod protocol;
 pub mod server;
 pub mod update;
+pub mod vpn_profiles;
 
 pub use cache::{
     ActiveSessionState, AppPaths, CACHE_TTL_SECONDS, Ikev1StateInfo, MONITOR_INTERVAL_SECONDS,
@@ -80,4 +81,9 @@ pub use update::{
     installed_desktop_version, latest_release_url, load_update_cache, parse_version_payload,
     parse_workspace_package_version, record_update_declined, record_update_failure,
     record_update_scan, refresh_update_cache, should_auto_prompt, version_check_urls,
+};
+pub use vpn_profiles::{
+    OVPN_LOG_FILE_NAME, PROFILE_PREFIX, find_vpn_profile_residue, find_vpn_profile_residue_in,
+    is_profile_artifact_name, profile_artifact_dirs, purge_l2tp_scratch_files,
+    purge_vpn_profile_files, purge_vpn_profile_files_in, write_private_profile,
 };

@@ -16,10 +16,11 @@ Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a *
   - **Official VPN Gate Daily Mirror Sites (`sites.aspx`)**: Automatically harvests, caches (`mirrors_cache.json`), probes, and fails over to Official VPN Gate Mirror Portals (`http://<mirror>:<port>/en/` & `/api/iphone/`), including ASP.NET `C_L2TP=on` / `C_OpenVPN=on` protocol tables.
   - **HTTPS Mirror & Archive Recovery**: Enriches the relay pool from 5+ HTTPS GitHub/CDN CSV mirrors plus Internet Archive CDX & `funcra` history pools (admitting archive L2TP candidates *only* if live cryptographic `PSK == "vpn"` verification succeeds right now) and backfills 100% inline `.ovpn` certificates.
   - **IP-Pinned Cloudflare DoH (`1.1.1.1:443`) & Leak Protection**: Bypasses ISP DNS poisoning, uses tunnel DNS from the connection plus Cloudflare (`1.1.1.1`, `1.0.0.1`) and Google (`8.8.8.8`, `8.8.4.4`) including their IPv6 counterparts, and restores host routes, `/etc/resolv.conf` / `systemd-resolved`, and IPv6 state cleanly on teardown.
+  - **Ephemeral L2TP/OpenVPN Profiles**: A device that is not connected keeps no VPN Gate profile. Each attempt writes exactly one owner-only (`0600`) OpenVPN profile, and disconnecting deletes it together with the OpenVPN log, any generated `.mobileconfig` export, and the L2TP connection object — the NetworkManager VPN connection on Linux, the RAS/VPN entry plus cached credentials on Windows, and installed `net.vpngate.connect.*` configuration profiles on macOS. Cancelled connects, failed attempts, watchdog failovers, and stale sessions from a crashed run all roll the same way, and a file the OS still holds open is reported as residue instead of being silently kept.
 - **Native GUI with a retained CLI action service**
   - `vpngate-gui` is the desktop application for Linux, Windows 11, and macOS. It provides practical Connect, Relays, More actions, and System pages, light/dark themes, searchable multi-region selection, and in-layout operation progress bars.
   - `vpngate` remains installed as a command service for the GUI and for scripted CLI use. It no longer launches an interactive terminal dashboard or GTK/VTE/terminal window.
-  - The GUI uses a per-user OS-backed singleton lock; a second GUI launch receives a clear notice. CLI worker commands do not acquire the GUI lock. GUI cancellation keeps the tunnel rollback behavior; the old shared-control/observer integration is removed.
+  - The GUI uses a per-user OS-backed singleton lock; a second GUI launch receives a clear notice. CLI worker commands do not acquire the GUI lock. GUI cancellation keeps the tunnel rollback behavior, including removal of the L2TP/OpenVPN profile; the old shared-control/observer integration is removed.
 
 ---
 
@@ -120,7 +121,7 @@ The desktop app installs the prebuilt native GUI and CLI directly from each plat
 - **CLI action service** — run `vpngate --help` for the retained command/subcommand and operational flag reference. With no command, `vpngate` prints help; it does not open a terminal dashboard, GTK/VTE host, or Windows Terminal window.
 - **No command-line pop-ups** — the desktop GUI is a window-only application on Windows. Every helper it starts (the companion `vpngate` service, `rasdial`, `powershell`, `taskkill`, `route`, OpenVPN, the built-in IKEv1 daemon, the reconnect watchdog, and the installer's `reg.exe`/`netsh.exe` helpers) is created with console-suppression flags, so no console window is allocated, flashed, or left behind. GUI actions pass `--headless` to `vpngate`, which also avoids re-attaching a console during UAC elevation. The installer GUI is likewise window-only, and its CLI actions keep their normal terminal output when run from a shell.
 
-Only the GUI uses the per-user OS-backed singleton lock. GUI command actions run through the companion `vpngate` binary, and short-lived service commands remain available while the GUI is open. Connect cancellation is operation-specific and retains rollback: cancelling a connection returns after VPN Gate tunnel/profile changes are rolled back or left unchanged.
+Only the GUI uses the per-user OS-backed singleton lock. GUI command actions run through the companion `vpngate` binary, and short-lived service commands remain available while the GUI is open. Connect cancellation is operation-specific and retains rollback: cancelling a connection returns after VPN Gate tunnel/profile changes are rolled back or left unchanged, and `Disconnect` removes the VPN Gate L2TP/OpenVPN profile from the device.
 
 The GUI checks for desktop updates anonymously at startup and after diagnostics. If a newer version is available, the GUI or interactive CLI offers to open the [latest GitHub Release](https://github.com/warmaster726/vpngate-connect/releases/latest); choose the installer asset matching this OS and architecture. The updater does **not** download or execute an installer automatically. Release assets are unsigned; versioned release assets remain available unless removed from GitHub. `vpngate update -y` opens the release page without a confirmation prompt. Privileged actions use Windows UAC, macOS authorization, or Linux `pkexec` where available. If a Linux system has no polkit agent, run a privileged CLI command from a terminal with `sudo` when required (for example, `sudo vpngate connect -c JP`).
 
@@ -155,7 +156,7 @@ vpngate cooldowns reset        # Clear failed-relay penalties without refreshing
 vpngate status                 # Check live tunnel, kernel XFRM SA, watchdog & Cloudflare egress IP
 vpngate watchdog on            # Arm 15s background Auto-Reconnect Watchdog
 vpngate doctor                 # Run IKEv1 crypto, L2TP/XFRM, OpenVPN & gateway diagnostics
-vpngate disconnect             # Tear down active VPN and restore host routes, DNS & firewall
+vpngate disconnect             # Tear down VPN, remove L2TP/OpenVPN profiles, restore routes, DNS & firewall
 vpngate update                 # Check public main; open latest Release for a newer installer
 vpngate upgrade                # Same as `vpngate update`
 ```
