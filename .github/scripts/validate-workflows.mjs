@@ -438,12 +438,35 @@ function checkVersions() {
   console.log(`[ok] Version metadata agree on ${version}`);
 }
 
+export function stripXmlComments(xml) {
+  const parts = [];
+  let offset = 0;
+  while (offset < xml.length) {
+    const start = xml.indexOf("<!--", offset);
+    if (start === -1) {
+      parts.push(xml.slice(offset));
+      break;
+    }
+    parts.push(xml.slice(offset, start));
+    const end = xml.indexOf("-->", start + 4);
+    if (end === -1) return null;
+    const body = xml.slice(start + 4, end);
+    // XML comments cannot contain `--` or end with a stray `-`.
+    if (body.includes("--") || body.endsWith("-")) return null;
+    offset = end + 3;
+  }
+  return parts.join("");
+}
+
 function checkWixPolicy() {
   const xml = fs.readFileSync(
     path.join(ROOT, "installer-packaging/windows/VpngateConnect.wxs"),
     "utf8",
   );
-  const noComments = xml.replace(/<!--[\s\S]*?-->/g, "");
+  const noComments = stripXmlComments(xml);
+  if (noComments === null) {
+    fail("WiX XML contains an unterminated or malformed comment.");
+  }
   if (!/<Package\b[^>]*\bName="VPN Gate Connect"/.test(noComments)) {
     fail("WiX package must install the VPN Gate Connect Desktop app.");
   }

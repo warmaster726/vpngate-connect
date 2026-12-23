@@ -412,7 +412,7 @@ pub async fn get_public_ip_trace(timeout: Duration) -> Option<PublicIpTrace> {
         }
     }
 
-    if let Ok(resp) = client.get("http://checkip.amazonaws.com").send().await
+    if let Ok(resp) = client.get("https://checkip.amazonaws.com").send().await
         && let Ok(text) = resp.text().await
     {
         let cand = text.trim();

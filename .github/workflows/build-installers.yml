@@ -25,7 +25,7 @@ permissions:
   contents: read
 
 # Package builds are a production-only activity. `production-guard` refuses every other ref,
-# and every job below checks out exactly the ref that guard approved.
+# and every job below verifies the checked-out commit against the immutable SHA that guard approved.
 env:
   # Single source of truth for the branch allowed to build and publish packages.
   VPNGATE_PRODUCTION_REF: refs/heads/main
@@ -40,7 +40,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     outputs:
-      checkout_ref: ${{ steps.guard.outputs.checkout_ref }}
+      checkout_sha: ${{ steps.guard.outputs.checkout_sha }}
     steps:
       - name: Check out history for the production check
         uses: actions/checkout@v7
@@ -115,7 +115,13 @@ jobs:
             refuse "Installer builds are not available for $ref."
           fi
 
-          printf 'checkout_ref=%s\n' "$ref" >> "$GITHUB_OUTPUT"
+          # Pin every later checkout to the exact commit validated above. Besides making
+          # releases reproducible, this keeps mutable input refs out of later jobs.
+          validated_sha="$(git rev-parse --verify 'HEAD^{commit}')"
+          if [[ ! "$validated_sha" =~ ^[0-9a-f]{40}$ ]]; then
+            refuse "Could not determine a full validated commit SHA."
+          fi
+          printf 'checkout_sha=%s\n' "$validated_sha" >> "$GITHUB_OUTPUT"
 
   validate:
     needs: production-guard
@@ -124,8 +130,18 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.production-guard.outputs.checkout_ref }}
+
+      - name: Verify validated source commit
+        shell: bash
+        env:
+          VALIDATED_SHA: ${{ needs.production-guard.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          if [[ ! "$VALIDATED_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$VALIDATED_SHA" ]]; then
+            echo "::error title=Validated source mismatch::Expected $VALIDATED_SHA, checked out $actual_sha."
+            exit 1
+          fi
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -170,8 +186,18 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.production-guard.outputs.checkout_ref }}
+
+      - name: Verify validated source commit
+        shell: bash
+        env:
+          VALIDATED_SHA: ${{ needs.production-guard.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          if [[ ! "$VALIDATED_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$VALIDATED_SHA" ]]; then
+            echo "::error title=Validated source mismatch::Expected $VALIDATED_SHA, checked out $actual_sha."
+            exit 1
+          fi
 
       - name: Install stable Rust
         uses: dtolnay/rust-toolchain@stable
@@ -366,8 +392,18 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.production-guard.outputs.checkout_ref }}
+
+      - name: Verify validated source commit
+        shell: bash
+        env:
+          VALIDATED_SHA: ${{ needs.production-guard.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          if [[ ! "$VALIDATED_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$VALIDATED_SHA" ]]; then
+            echo "::error title=Validated source mismatch::Expected $VALIDATED_SHA, checked out $actual_sha."
+            exit 1
+          fi
 
       - name: Install native Rust GUI build dependencies
         run: |
@@ -621,8 +657,18 @@ jobs:
     steps:
       - name: Check out validated source for release publishing
         uses: actions/checkout@v7
-        with:
-          ref: ${{ needs.production-guard.outputs.checkout_ref }}
+
+      - name: Verify validated source commit
+        shell: bash
+        env:
+          VALIDATED_SHA: ${{ needs.production-guard.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          if [[ ! "$VALIDATED_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$VALIDATED_SHA" ]]; then
+            echo "::error title=Validated source mismatch::Expected $VALIDATED_SHA, checked out $actual_sha."
+            exit 1
+          fi
 
       - name: Download the tested release packages
         uses: actions/download-artifact@v7

@@ -108,15 +108,21 @@
       .replace(/"/g, "&quot;");
   }
 
-  function stripMarkup(s) {
+  function decodeHtmlEntities(s) {
+    // Decode other entities before '&amp;' so nested input is decoded only once.
     return String(s == null ? "" : s)
-      .replace(/<[^>]*>/g, " ")
       .replace(/&nbsp;|&#160;/gi, " ")
-      .replace(/&amp;/g, "&")
-      .replace(/&lt;/g, "<")
-      .replace(/&gt;/g, ">")
-      .replace(/&quot;/g, "\"")
-      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&lt;/gi, "<")
+      .replace(/&gt;/gi, ">")
+      .replace(/&quot;/gi, "\"")
+      .replace(/&#39;|&apos;/gi, "'")
+      .replace(/&amp;/gi, "&");
+  }
+
+  function stripMarkup(s) {
+    var text = String(s == null ? "" : s).replace(/<[^>]*>/g, " ");
+    text = decodeHtmlEntities(text);
+    return text
       .replace(/<[^>]*>/g, " ")
       .replace(/\s+/g, " ")
       .trim();
@@ -290,11 +296,11 @@
     var list = document.getElementById("connect-country-list");
     if (!list) return;
     var codes = selectedCountryCodes(state.country);
-    var html = countryOptionHtml("ALL", "🌐 All countries (" + state.counts.total + " relays)", !codes.length);
+    var html = countryOptionHtml("ALL", "🌐 All countries (" + esc(state.counts.total) + " relays)", !codes.length);
     for (var i = 0; i < state.countries.length; i++) {
       var c = state.countries[i];
       var label = flagEmoji(c.country_short) + " " + esc(c.country_long) + " (" + esc(c.country_short) + ") — " +
-        c.total_servers + " (" + c.l2tp_count + " L2TP)";
+        esc(c.total_servers) + " (" + esc(c.l2tp_count) + " L2TP)";
       html += countryOptionHtml(c.country_short, label, codes.indexOf(c.country_short) !== -1);
     }
     html += '<div class="msel-empty" id="connect-country-empty" hidden>No countries match</div>';
@@ -655,6 +661,28 @@
     return out;
   }
 
+  function clearElementChildren(el) {
+    while (el.firstChild) el.removeChild(el.firstChild);
+  }
+
+  function appendCountryChip(container, code, active, label, removable) {
+    var button = document.createElement("button");
+    button.type = "button";
+    button.className = "chip" + (active ? " active" : "");
+    button.setAttribute("data-cc", String(code == null ? "" : code));
+    if (removable) button.title = "Remove " + code;
+    // DOM text and attributes keep DOM-sourced country codes out of HTML parsing.
+    button.textContent = label;
+    if (removable) {
+      var x = document.createElement("span");
+      x.className = "chip-x";
+      x.setAttribute("aria-hidden", "true");
+      x.textContent = "×";
+      button.appendChild(x);
+    }
+    container.appendChild(button);
+  }
+
   function renderCountryControls() {
     var toggle = document.getElementById("connect-country");
     var pills = document.getElementById("quick-country-pills");
@@ -670,16 +698,17 @@
     else syncCountryOptionState();
 
     if (selectedRow) {
+      clearElementChildren(selectedRow);
       if (!codes.length) {
-        selectedRow.innerHTML = '<span class="chip active">🌐 ALL countries</span>';
+        var all = document.createElement("span");
+        all.className = "chip active";
+        all.textContent = "🌐 ALL countries";
+        selectedRow.appendChild(all);
       } else {
-        var selHtml = "";
         for (var r = 0; r < codes.length; r++) {
           var cc = codes[r];
-          selHtml += '<button type="button" class="chip active" data-cc="' + esc(cc) + '" title="Remove ' + esc(cc) + '">' +
-            flagEmoji(cc) + " " + esc(cc) + '<span class="chip-x" aria-hidden="true">×</span></button>';
+          appendCountryChip(selectedRow, cc, true, flagEmoji(cc) + " " + cc, true);
         }
-        selectedRow.innerHTML = selHtml;
       }
     }
 
@@ -692,24 +721,26 @@
       var sc = state.countries[j].country_short;
       if (!seen[sc]) { topCodes.push(sc); seen[sc] = true; }
     }
-    var pillHtml = "";
+    clearElementChildren(pills);
     for (var k = 0; k < topCodes.length; k++) {
       var code = topCodes[k];
-      var act = (code === "ALL" && !codes.length) || (code !== "ALL" && codes.indexOf(code) !== -1) ? " active" : "";
+      var active = (code === "ALL" && !codes.length) || (code !== "ALL" && codes.indexOf(code) !== -1);
       var lbl = code === "ALL" ? "🌐 ALL" : (flagEmoji(code) + " " + code);
-      pillHtml += '<button type="button" class="chip' + act + '" data-cc="' + esc(code) + '">' + lbl + "</button>";
+      appendCountryChip(pills, code, active, lbl, false);
     }
-    pills.innerHTML = pillHtml;
 
     if (allPills) {
-      var allHtml = "";
+      clearElementChildren(allPills);
       for (var a = 0; a < state.countries.length; a++) {
         var ac = state.countries[a];
-        var aact = codes.indexOf(ac.country_short) !== -1 ? " active" : "";
-        allHtml += '<button type="button" class="chip' + aact + '" data-cc="' + esc(ac.country_short) + '">' +
-          flagEmoji(ac.country_short) + " " + esc(ac.country_short) + "</button>";
+        appendCountryChip(
+          allPills,
+          ac.country_short,
+          codes.indexOf(ac.country_short) !== -1,
+          flagEmoji(ac.country_short) + " " + ac.country_short,
+          false
+        );
       }
-      allPills.innerHTML = allHtml;
     }
   }
 
