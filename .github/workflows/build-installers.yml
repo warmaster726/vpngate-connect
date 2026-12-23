@@ -255,6 +255,12 @@ jobs:
           }
           & $clientCli --version
           if ($LASTEXITCODE -ne 0) { throw 'Desktop CLI --version smoke test failed.' }
+          foreach ($binary in @($clientCli, $clientGui)) {
+            $info = (Get-Item -LiteralPath $binary).VersionInfo
+            if ($info.ProductName -ne 'VPN Gate Connect' -or $info.ProductVersion -ne $desktopVersion) {
+              throw "Missing or wrong file details on ${binary}: '$($info.ProductName)' '$($info.ProductVersion)'"
+            }
+          }
 
           $clientArchive = Join-Path $env:RUNNER_TEMP "vpngate-client-windows-$arch.tar.gz"
           cargo run --locked --release --target $target -p vpngate-installer --bin vpngate-installer -- package-client `
@@ -654,6 +660,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     steps:
       - name: Check out validated source for release publishing
         uses: actions/checkout@v7
@@ -676,6 +684,11 @@ jobs:
           pattern: vpngate-release-*
           path: release-assets
           merge-multiple: true
+
+      - name: Attest build provenance for the release packages
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/vpngate-*
 
       - name: Move version tag to validated source and publish release
         env:
@@ -706,6 +719,8 @@ jobs:
               exit 1
             fi
           done
+          (cd release-assets && sha256sum "${expected_assets[@]}" > SHA256SUMS.txt)
+          assets+=(release-assets/SHA256SUMS.txt)
           # Only after every platform validation and asset check succeeds, make
           # the version tag identify the exact source used to build these assets.
           checked_in_version="$(tr -d '\r\n' < assets/desktop-version.txt)"

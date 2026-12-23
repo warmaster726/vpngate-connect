@@ -182,6 +182,14 @@ vpngate-connect/
 > **Isolation Note:** `web/` is a standalone Cloudflare Worker (`workers-rs` + the HTML/JS console in `web/assets/`). Platform packages install the prebuilt Desktop CLI/GUI directly; the source-only Rust maintenance utility does not build, run, or copy `web/`. The root Cargo workspace **excludes** it.
 ---
 
+## Code signing policy
+
+Releases are not signed yet. See the [code signing policy](CODE_SIGNING.md) for the plan, team
+roles, the system changes the app makes, and how to verify a download. See also the
+[privacy statement](PRIVACY.md).
+
+---
+
 ## Attribution & Academic Credit
 
 This project is an independent open-source client designed to interoperate with public relay servers operated by volunteers of the **[VPN Gate Academic Experiment Project](https://www.vpngate.net/en/about_us.aspx)** at the **Graduate School of Systems and Information Engineering, University of Tsukuba, Japan**, built upon **[SoftEther VPN](https://www.softether.org/)** open-source software.

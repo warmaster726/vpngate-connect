@@ -39,6 +39,14 @@ use vpngate_core::{
 #[cfg(windows)]
 const WIN_CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+/// Shown next to the Connect button so system changes are announced before they happen.
+const SYSTEM_CHANGE_NOTICE: &str = if cfg!(target_os = "windows") {
+    "Connecting changes network routes and DNS. L2TP also sets a Windows IPsec registry value \
+     that stays after disconnecting."
+} else {
+    "Connecting changes network routes, DNS and IPv6 settings until you disconnect."
+};
+
 const APP_ID: &str = "net.vpngate.connect";
 const ACTIVE_STATE_POLL_INTERVAL: Duration = Duration::from_secs(2);
 const IDLE_STATE_POLL_INTERVAL: Duration = Duration::from_secs(15);
@@ -1456,6 +1464,8 @@ impl GuiApp {
                     });
 
                 ui.add_space(8.0);
+                ui.label(RichText::new(SYSTEM_CHANGE_NOTICE).weak().small());
+                ui.add_space(4.0);
                 ui.horizontal_wrapped(|ui| {
                     *connect_clicked = ui
                         .add_enabled(

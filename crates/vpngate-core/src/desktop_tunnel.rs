@@ -1174,7 +1174,7 @@ fn purge_windows_l2tp_profile(quiet: bool, on_progress: &mut impl FnMut(Progress
          }}"
     );
     let _ = quiet_cmd("powershell")
-        .args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", &ps])
+        .args(["-NoProfile", "-Command", &ps])
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
@@ -1627,6 +1627,15 @@ pub async fn connect_l2tp_windows(
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .status();
+
+    if query_windows_natt_rule() != Some(2) {
+        on_progress(ProgressEvent::Info(
+            "System change: setting the Windows registry value \
+             AssumeUDPEncapsulationContextOnSendRule=2 (needed for L2TP/IPsec behind NAT) and \
+             restarting the IPsec services. The value stays after disconnecting."
+                .to_string(),
+        ));
+    }
 
     let ps_script = format!(
         "$pol = 'HKLM:\\SYSTEM\\CurrentControlSet\\Services\\PolicyAgent'; \

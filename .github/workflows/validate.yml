@@ -177,6 +177,36 @@ jobs:
           test ! -e "$gui_desktop_file"
           grep -Fq 'Uninstall VPN Gate Connect' "$work/dialogs.log"
 
+  validate-windows-metadata:
+    name: Check Windows executable file details
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build the desktop executables and read their file details
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          cargo build --locked -p vpngate-cli --bin vpngate
+          if ($LASTEXITCODE -ne 0) { throw 'CLI build failed.' }
+          cargo build --locked --manifest-path crates/vpngate-gui/Cargo.toml --bin vpngate-gui
+          if ($LASTEXITCODE -ne 0) { throw 'GUI build failed.' }
+          $version = (Get-Content -LiteralPath 'assets/desktop-version.txt' -Raw).Trim()
+          foreach ($binary in @('target/debug/vpngate.exe', 'crates/vpngate-gui/target/debug/vpngate-gui.exe')) {
+            $info = (Get-Item -LiteralPath $binary).VersionInfo
+            $info | Format-List CompanyName, ProductName, ProductVersion, FileDescription, OriginalFilename
+            if ($info.ProductName -ne 'VPN Gate Connect' -or $info.ProductVersion -ne $version) {
+              throw "Missing or wrong file details on $binary"
+            }
+          }
+
   validate-web:
     name: Build and inspect web Worker
     runs-on: ubuntu-24.04
