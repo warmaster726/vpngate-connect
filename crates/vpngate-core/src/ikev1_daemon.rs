@@ -218,14 +218,13 @@ pub fn ike_calc_keymat(
 
 /// Runs non-destructive cryptographic + socket self-tests for `vpngate doctor`.
 pub fn run_ikev1_crypto_self_test() -> std::result::Result<(), String> {
-    let mut rng = rand::thread_rng();
     for alg in [IkeCipher::Aes256, IkeCipher::Aes128, IkeCipher::Des3] {
-        let mut key = vec![0u8; alg.key_len()];
-        let mut iv = vec![0u8; alg.block_len()];
-        let mut pt = vec![0u8; alg.block_len() * 2];
-        rng.fill_bytes(&mut key);
-        rng.fill_bytes(&mut iv);
-        rng.fill_bytes(&mut pt);
+        // Build random buffers directly so no constant zero IV can reach the CBC API.
+        let mut key: Vec<u8> = (0..alg.key_len()).map(|_| rand::random::<u8>()).collect();
+        let mut iv: Vec<u8> = (0..alg.block_len()).map(|_| rand::random::<u8>()).collect();
+        let mut pt: Vec<u8> = (0..alg.block_len() * 2)
+            .map(|_| rand::random::<u8>())
+            .collect();
         let ct = ike_cbc_crypt(alg, &key, &iv, &pt, true)?;
         let rt = ike_cbc_crypt(alg, &key, &iv, &ct, false)?;
         if rt != pt {

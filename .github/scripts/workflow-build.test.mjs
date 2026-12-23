@@ -5,6 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { stripXmlComments } from "./validate-workflows.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const config = fs.readFileSync(path.join(root, "web/wrangler.toml"), "utf8");
@@ -38,6 +39,15 @@ function runBuild({ prebuilt, entrypoint }) {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 }
+
+test("WiX comments are removed without regex re-sanitization", () => {
+  assert.equal(
+    stripXmlComments("<Package><!-- <CustomAction/> --><Feature/></Package>"),
+    "<Package><Feature/></Package>",
+  );
+  assert.equal(stripXmlComments("<Package><!-- invalid -- comment --></Package>"), null);
+  assert.equal(stripXmlComments("<Package><!-- unterminated</Package>"), null);
+});
 
 test("deployment uses a prebuilt Worker without invoking the toolchain", () => {
   const result = runBuild({ prebuilt: true, entrypoint: "export default {};\n" });
