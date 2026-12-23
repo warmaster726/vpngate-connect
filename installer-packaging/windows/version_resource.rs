@@ -16,7 +16,11 @@ pub fn embed(file_name: &str, description: &str) {
     if var("CARGO_CFG_TARGET_OS") != "windows" || var("CARGO_CFG_TARGET_ENV") != "msvc" {
         return;
     }
-    let part = |name: &str| var(name).parse::<u16>().expect("numeric Cargo version part");
+    let part = |name: &str| {
+        var(name)
+            .parse::<u16>()
+            .expect("numeric Cargo version part")
+    };
     let numbers = [
         part("CARGO_PKG_VERSION_MAJOR"),
         part("CARGO_PKG_VERSION_MINOR"),
