@@ -361,6 +361,67 @@ function checkWorkflows() {
   }
 }
 
+function parseNeedsList(lines, needsLineIndex, needsIndent) {
+  const raw = lines[needsLineIndex].slice(lines[needsLineIndex].indexOf(":") + 1).trim();
+  if (raw.startsWith("[")) {
+    return raw
+      .replace(/^\[/, "")
+      .replace(/\]\s*$/, "")
+      .split(",")
+      .map((entry) => entry.trim())
+      .filter(Boolean);
+  }
+  if (raw) return [raw];
+  const entries = [];
+  for (let i = needsLineIndex + 1; i < lines.length; i += 1) {
+    const line = lines[i];
+    if (!line.trim()) continue;
+    const indent = line.length - line.trimStart().length;
+    if (indent <= needsIndent) break;
+    const match = line.trim().match(/^-\s*([A-Za-z0-9_-]+)\s*$/);
+    if (match) entries.push(match[1]);
+  }
+  return entries;
+}
+
+// GitHub only exposes the `needs` context for a job's direct dependencies, so a job that
+// reads needs.<id> without declaring <id> in its own `needs:` silently gets an empty value.
+// Fail that statically instead of letting a run collapse on an empty pinned SHA.
+function checkJobNeedsGraph() {
+  const files = fs
+    .readdirSync(WORKFLOWS_DIR)
+    .filter((file) => file.endsWith(".yml"))
+    .sort();
+  for (const file of files) {
+    const name = path.basename(file);
+    const lines = fs.readFileSync(path.join(WORKFLOWS_DIR, file), "utf8").split(/\r?\n/);
+    const jobsLine = lines.findIndex((line) => /^jobs:\s*$/.test(line));
+    if (jobsLine === -1) continue;
+    const jobStarts = [];
+    for (let i = jobsLine + 1; i < lines.length; i += 1) {
+      const match = lines[i].match(/^  ([A-Za-z0-9_-]+):\s*$/);
+      if (match) jobStarts.push({ id: match[1], start: i });
+    }
+    for (let j = 0; j < jobStarts.length; j += 1) {
+      const end = j + 1 < jobStarts.length ? jobStarts[j + 1].start : lines.length;
+      const block = lines.slice(jobStarts[j].start, end);
+      const needsLine = block.findIndex((line) => /^    needs:\s*/.test(line));
+      if (needsLine === -1) continue;
+      const direct = new Set(parseNeedsList(block, needsLine, 4));
+      for (const match of block.join("\n").matchAll(/needs\.([A-Za-z0-9_-]+)/g)) {
+        const referenced = match[1];
+        if (!direct.has(referenced)) {
+          const declared = [...direct].join(", ") || "none";
+          fail(
+            `${name}: job '${jobStarts[j].id}' reads needs.${referenced}, which is not a direct dependency (needs: ${declared}). ` +
+              "The \`needs\` context only exposes direct dependencies.",
+          );
+        }
+      }
+    }
+  }
+}
+
 function checkNoDisallowedScripts() {
   for (const relDir of [".github/scripts", "installer-packaging"]) {
     for (const file of listFilesRecursive(path.join(ROOT, relDir))) {
@@ -504,6 +565,7 @@ if (isMain) {
     checkWranglerPolicy();
   } else {
     checkWorkflows();
+    checkJobNeedsGraph();
     checkNoDisallowedScripts();
     checkCargoDefaultRun();
     checkVersions();
