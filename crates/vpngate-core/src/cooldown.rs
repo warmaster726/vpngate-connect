@@ -107,6 +107,31 @@ impl CooldownStore {
     }
 }
 
+/// Returns `true` when the whole planned pool — every `(relay IP, protocol)` slot this run
+/// intends to dial — is still penalised by `store`.
+///
+/// A pool that is *entirely* on cooldown never means "every VPN Gate relay is down": a single
+/// run in which the local side failed (hotel/corporate Wi-Fi dropping outbound SYNs to the
+/// volunteer-port range, a transient NAT or resolver blip, a cancelled `sudo` prompt, an
+/// IKEv1 pre-flight that could not open a socket) writes one penalty per relay and protocol.
+/// Keeping those entries hides the entire relay pool for the full TTL, so callers clear them
+/// and dial the pool again instead of reporting every server as unreachable.
+///
+/// An empty slot list (nothing to dial) returns `false`; it is not evidence of stale penalties.
+pub fn all_slots_penalised<'a>(
+    slots: impl IntoIterator<Item = (&'a str, VpnProtocol)>,
+    store: &CooldownStore,
+) -> bool {
+    let mut any_slot = false;
+    for (ip, proto) in slots {
+        any_slot = true;
+        if !store.is_on_cooldown(ip, proto) {
+            return false;
+        }
+    }
+    any_slot
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -119,5 +144,45 @@ mod tests {
         assert!(store.is_on_cooldown_at("219.100.37.10", VpnProtocol::L2tpIpsec, 2_000));
         assert!(!store.is_on_cooldown_at("219.100.37.10", VpnProtocol::OpenVpnUdp, 2_000));
         assert!(!store.is_on_cooldown_at("219.100.37.10", VpnProtocol::L2tpIpsec, 2_801));
+    }
+
+    #[test]
+    fn whole_pool_penalty_is_detectable_so_it_can_be_cleared() {
+        let mut store = CooldownStore::new(1800);
+        let now = now_unix_secs();
+        let slots = [
+            ("219.100.37.10", VpnProtocol::OpenVpnTcp),
+            ("219.100.37.11", VpnProtocol::OpenVpnTcp),
+            ("185.30.74.243", VpnProtocol::OpenVpnUdp),
+        ];
+
+        assert!(
+            !all_slots_penalised(slots, &store),
+            "fresh store penalises nothing"
+        );
+
+        for (ip, proto) in slots {
+            store.mark_failed_at(ip, proto, now);
+        }
+        assert!(all_slots_penalised(slots, &store));
+
+        // One unpenalised slot means the run still has something real to dial.
+        let mut partial = store.clone();
+        partial.clear_server("185.30.74.243");
+        assert!(!all_slots_penalised(slots, &partial));
+
+        // Expired entries must not keep the pool hidden.
+        let mut expired = store.clone();
+        expired.mark_failed_at("219.100.37.10", VpnProtocol::OpenVpnTcp, now - 1_900);
+        expired.mark_failed_at("219.100.37.11", VpnProtocol::OpenVpnTcp, now - 1_900);
+        expired.mark_failed_at("185.30.74.243", VpnProtocol::OpenVpnUdp, now - 1_900);
+        assert!(!all_slots_penalised(slots, &expired));
+    }
+
+    #[test]
+    fn empty_pool_is_not_reported_as_fully_penalised() {
+        let store = CooldownStore::new(1800);
+        let no_slots: [(&str, VpnProtocol); 0] = [];
+        assert!(!all_slots_penalised(no_slots, &store));
     }
 }

@@ -40,7 +40,7 @@ pub use cache::{
     load_cooldowns, load_watchdog_pref, now_unix_secs, read_json_opt, resolve_user_home,
     save_cached_mirrors, save_cooldowns, save_watchdog_pref,
 };
-pub use cooldown::{CooldownStore, DEFAULT_COOLDOWN_SECS};
+pub use cooldown::{CooldownStore, DEFAULT_COOLDOWN_SECS, all_slots_penalised};
 pub use country::{
     CountrySummary, lookup_country_long, normalize_country_pair, summarize_countries,
 };
