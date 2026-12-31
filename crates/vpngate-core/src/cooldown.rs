@@ -156,7 +156,10 @@ mod tests {
             ("185.30.74.243", VpnProtocol::OpenVpnUdp),
         ];
 
-        assert!(!all_slots_penalised(slots, &store), "fresh store penalises nothing");
+        assert!(
+            !all_slots_penalised(slots, &store),
+            "fresh store penalises nothing"
+        );
 
         for (ip, proto) in slots {
             store.mark_failed_at(ip, proto, now);
