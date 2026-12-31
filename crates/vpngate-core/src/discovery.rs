@@ -225,6 +225,11 @@ fn merge_mirror_lists(lists: Vec<Vec<OfficialMirrorSite>>) -> Vec<OfficialMirror
 }
 
 /// Multi-source censorship-resilient VPN Gate server & Official Mirror Site discovery client.
+///
+/// Cloning is cheap (the inner `reqwest::Client` shares its connection pool) and lets the
+/// per-mirror feed fetches run concurrently in their own tasks instead of queueing behind the
+/// slowest source.
+#[derive(Clone)]
 pub struct DiscoveryClient {
     http: reqwest::Client,
     opts: DiscoveryOptions,
@@ -901,14 +906,22 @@ impl DiscoveryClient {
                 async {
                     tokio::time::timeout(Duration::from_millis(13_500), async {
                         let csv_fut = async {
-                            let mut futs = Vec::new();
+                            // Every HTTPS mirror feed is fetched at the same time. Awaiting
+                            // them one-by-one used to make the first unreachable or slow
+                            // source eat the whole Stage-2 budget, so a single dead mirror
+                            // could leave the relay pool empty and every VPN Gate server
+                            // looking unreachable.
+                            let mut handles = Vec::with_capacity(MIRROR_CSV_URLS.len());
                             for &u in MIRROR_CSV_URLS {
-                                futs.push(self.fetch_text_with_doh(u, Duration::from_secs(9)));
+                                let client = self.clone();
+                                handles.push(tokio::spawn(async move {
+                                    client.fetch_text_with_doh(u, Duration::from_secs(6)).await
+                                }));
                             }
-                            let mut bodies = Vec::new();
-                            for f in futs {
-                                if let Some(b) = f.await {
-                                    bodies.push(b);
+                            let mut bodies = Vec::with_capacity(handles.len());
+                            for h in handles {
+                                if let Ok(Some(body)) = h.await {
+                                    bodies.push(body);
                                 }
                             }
                             bodies

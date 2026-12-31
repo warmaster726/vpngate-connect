@@ -689,6 +689,19 @@ pub async fn cmd_connect(paths: &AppPaths, args: &ConnectArgs) -> io::Result<i32
         }
         return Ok(rc);
     }
+    // `--refresh` is documented as "Refresh the relay pool and clear cooldowns", so a forced
+    // refresh must also drop relay penalties. Without this, a pool that a single bad run
+    // penalised keeps reporting every VPN Gate server as unreachable even when the user
+    // explicitly asked for a fresh start.
+    if args.force_refresh {
+        match clear_relay_cooldowns(paths) {
+            Ok(0) => {}
+            Ok(cleared) => info(&format!(
+                "Cleared {cleared} penalized relay cooldown entry/entries."
+            )),
+            Err(error) => warn(&format!("Could not clear relay cooldowns: {error}")),
+        }
+    }
     let extra = parse_custom_mirrors(&args.custom_mirrors);
     render_progress_event(ProgressEvent::Info(
         "Loading the relay pool and discovering available candidates ...".to_string(),

@@ -14,6 +14,7 @@ use crate::cache::{
     atomic_write_json, fix_owner, get_public_ip_trace, get_servers_cached, load_cooldowns,
     load_watchdog_pref, now_unix_secs, read_json_opt, save_cooldowns,
 };
+use crate::cooldown::all_slots_penalised;
 use crate::discovery::ProgressEvent;
 use crate::dns::{
     merge_connection_and_aid_dns, parse_dhcp_option_dns, parse_nameserver_file,
@@ -719,6 +720,22 @@ pub fn find_openvpn_bin() -> Option<PathBuf> {
         }
     }
     None
+}
+
+/// Returns `true` when an OpenVPN attempt failed because of this host rather than the relay.
+///
+/// A missing `openvpn` executable, a failed spawn, or an unwritable cache directory says
+/// nothing about the volunteer server. Those failures used to write a 30-minute relay penalty
+/// for every OpenVPN relay — and most VPN Gate relays are OpenVPN-only — so the pool looked
+/// completely unreachable even after the local problem was fixed.
+fn is_local_environment_failure(error: &str) -> bool {
+    let low = error.to_ascii_lowercase();
+    low.contains("openvpn binary")
+        || low.contains("openvpn error:")
+        || low.contains("openvpn --daemon exited with error")
+        || low.contains("permission denied")
+        || low.contains("read-only file system")
+        || low.contains("no space left on device")
 }
 
 pub fn detect_openvpn_compat(ovpn_bin: &Path) -> OpenVpnCompat {
@@ -2387,6 +2404,48 @@ async fn engage_candidates_body(
         None
     };
     let mut warned_l2tp_kernel = false;
+    // Set once a relay answers a bare TCP SYN probe in this run; only then is the probe a
+    // trustworthy filter instead of a local-network artifact (see the OpenVPN TCP arm below).
+    let mut tcp_probe_trusted = false;
+    // Reported once per run when the advisory TCP probe is ignored.
+    let mut probe_notice_shown = false;
+    // OpenVPN attempts that failed because of *this host* (missing/spawn-failing `openvpn`,
+    // unwritable profile). They are reported once at the end so a broken local toolchain is
+    // never mistaken for an unreachable VPN Gate pool.
+    let mut local_failures = 0usize;
+
+    // A pool that is *entirely* penalised says nothing about VPN Gate: it is what one run
+    // leaves behind when the local side failed (outbound SYNs to volunteer ports dropped, a
+    // transient NAT/DNS blip, a declined `sudo` prompt, an IKEv1 pre-flight that could not
+    // open a socket). Persisting those penalties for the full TTL makes both apps report every
+    // relay as unreachable long after connectivity is back, so a fully penalised pool is
+    // cleared once and dialed for real instead of being skipped wholesale.
+    let planned_slots: Vec<(&str, VpnProtocol)> = {
+        let l2tp_blocked = linux_l2tp_err.is_some();
+        ordered
+            .iter()
+            .flat_map(|server| {
+                server
+                    .candidate_protocols(cfg.proto_filter)
+                    .into_iter()
+                    .filter(move |proto| {
+                        // Linux hosts without the L2TP/XFRM kernel support never dial L2TP, so
+                        // it must not count as a salvageable slot when judging the pool.
+                        !l2tp_blocked || *proto != VpnProtocol::L2tpIpsec
+                    })
+                    .map(move |proto| (server.ip.as_str(), proto))
+            })
+            .collect()
+    };
+    if all_slots_penalised(planned_slots.iter().copied(), &cooldowns) {
+        let cleared = cooldowns.clear_all();
+        save_cooldowns(paths, &mut cooldowns);
+        on_progress(ProgressEvent::Warn(format!(
+            "All {total} planned relay/protocol candidate(s) were still on cooldown from earlier \
+             failures — clearing {cleared} stale penalit{} and retrying the VPN Gate pool.",
+            if cleared == 1 { "y" } else { "ies" }
+        )));
+    }
 
     advance_connect_work_progress(
         &mut on_progress,
@@ -2586,6 +2645,7 @@ async fn engage_candidates_body(
                     save_cooldowns(paths, &mut cooldowns);
                 }
                 VpnProtocol::OpenVpnUdp | VpnProtocol::OpenVpnTcp => {
+                    let mut penalise = true;
                     let port = match proto {
                         VpnProtocol::OpenVpnTcp => srv.tcp_port,
                         _ => srv.udp_port,
@@ -2596,7 +2656,18 @@ async fn engage_candidates_body(
                     {
                         let addr =
                             std::net::SocketAddr::new(std::net::IpAddr::V4(ip_v4), srv.tcp_port);
-                        if probe_tcp(addr, Duration::from_millis(2000)).await.is_none() {
+                        // A bare SYN probe only proves that *this* host can open a socket to
+                        // that port right now. Censored, corporate, hotel, and mobile networks
+                        // routinely drop outbound SYNs to the volunteer TCP-port range while
+                        // the OpenVPN TLS handshake itself (which retries inside its own
+                        // connect window) still succeeds. Most VPN Gate relays are
+                        // OpenVPN-TCP-only, so letting the probe veto a relay — and then
+                        // persisting a cooldown for it — is what makes the whole pool look
+                        // unreachable. The probe therefore only skips a relay once this same
+                        // run has already proved that relay TCP ports are reachable from here.
+                        if probe_tcp(addr, Duration::from_millis(3000)).await.is_some() {
+                            tcp_probe_trusted = true;
+                        } else if tcp_probe_trusted {
                             on_progress(ProgressEvent::Warn(format!(
                                 "  -> TCP port {} unreachable; skipping.",
                                 srv.tcp_port
@@ -2613,6 +2684,14 @@ async fn engage_candidates_body(
                                 ),
                             );
                             continue;
+                        } else if !probe_notice_shown {
+                            // Reported once per run: the interesting fact is that this
+                            // network drops the probe at all, not that it drops it 100 times.
+                            probe_notice_shown = true;
+                            on_progress(ProgressEvent::Info(format!(
+                                "  -> No answer to a bare TCP probe on port {}; attempting the OpenVPN handshake anyway (the probe stays advisory until a relay answers it).",
+                                srv.tcp_port
+                            )));
                         }
                     }
                     let port_tag = if port > 0 {
@@ -2705,10 +2784,20 @@ async fn engage_candidates_body(
                                 "  -> {port_tag} handshake failed ({e})."
                             )));
                             cleanup_existing_vpn(paths, false, !cfg.in_monitor);
+                            if is_local_environment_failure(&e) {
+                                // A missing `openvpn`, a spawn failure, or an unwritable
+                                // profile is a problem with this host, not with the relay.
+                                // Penalising it here would hide the whole pool — most VPN
+                                // Gate relays are OpenVPN-only — for the full cooldown TTL.
+                                local_failures += 1;
+                                penalise = false;
+                            }
                         }
                     }
-                    cooldowns.mark_failed(&srv.ip, proto);
-                    save_cooldowns(paths, &mut cooldowns);
+                    if penalise {
+                        cooldowns.mark_failed(&srv.ip, proto);
+                        save_cooldowns(paths, &mut cooldowns);
+                    }
                 }
             }
             advance_connect_work_progress(
@@ -2721,6 +2810,13 @@ async fn engage_candidates_body(
     }
 
     cleanup_existing_vpn(paths, !cfg.in_monitor, !cfg.in_monitor);
+    if local_failures > 0 {
+        on_progress(ProgressEvent::Warn(format!(
+            "{local_failures} OpenVPN attempt(s) failed because of this host, not the relay — \
+             check that the `openvpn` binary is installed and the VPN Gate cache directory is \
+             writable. Those relays were not penalised."
+        )));
+    }
     let all_protocol_slots = total_work_units.saturating_sub(2);
     let completed_protocol_slots = completed_work_units.saturating_sub(1);
     let final_stage = if completed_protocol_slots == all_protocol_slots {
@@ -2870,6 +2966,41 @@ pub async fn run_monitor_daemon(paths: &AppPaths) -> i32 {
             cancel_file: None,
         };
         let _ = engage_candidates(paths, &cands, &cfg, |msg| append_monitor_log(paths, msg)).await;
+    }
+}
+
+#[cfg(test)]
+mod local_failure_tests {
+    use super::is_local_environment_failure;
+
+    #[test]
+    fn host_side_openvpn_failures_never_penalise_a_relay() {
+        for error in [
+            "OpenVPN binary (`openvpn`) not found",
+            "openvpn error: No such file or directory (os error 2)",
+            "openvpn --daemon exited with error",
+            "Permission denied (os error 13)",
+            "Read-only file system (os error 30)",
+            "No space left on device (os error 28)",
+        ] {
+            assert!(
+                is_local_environment_failure(error),
+                "{error} is a host problem, not a dead relay"
+            );
+        }
+    }
+
+    #[test]
+    fn relay_side_failures_still_penalise() {
+        for error in [
+            "OpenVPN handshake failed or timed out",
+            "Server 219.100.37.87 does not provide an OpenVPN configuration",
+        ] {
+            assert!(
+                !is_local_environment_failure(error),
+                "{error} says something about the relay"
+            );
+        }
     }
 }
 
