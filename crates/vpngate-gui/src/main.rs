@@ -24,8 +24,8 @@ use std::os::windows::process::CommandExt;
 use eframe::egui::{self, Color32, RichText};
 use vpngate_core::cache::ServerCacheFile;
 use vpngate_core::{
-    ActiveSessionState, AppPaths, DesktopVersion, InteractiveInstanceError, PRODUCT_VERSION,
-    ProtocolFilter, RemoteDesktopVersion, SortBy, UpdateCheckCache, VpnServer,
+    ActiveSessionState, AppPaths, CACHE_TTL_SECONDS, DesktopVersion, InteractiveInstanceError,
+    PRODUCT_VERSION, ProtocolFilter, RemoteDesktopVersion, SortBy, UpdateCheckCache, VpnServer,
     acquire_interactive_instances, cpu_isa_label, default_repo_slug, detect_host_os_label,
     filter_by_country, filter_by_protocol, installed_desktop_version, is_root_or_admin,
     latest_release_url, load_cached_mirrors, load_update_cache, now_unix_secs, open_url_hidden,
@@ -218,6 +218,14 @@ struct CommandWorker {
     progress_file_pending: Vec<u8>,
 }
 
+/// A Connect click that is waiting for the stale-pool refresh worker to finish.
+/// `selected_relay_ip` is set only when Connect came from the Relays page's
+/// "Connect from selected relay" button, so the relay's rank can be recomputed
+/// against the refreshed pool instead of the stale snapshot it was picked from.
+struct PendingConnect {
+    selected_relay_ip: Option<String>,
+}
+
 struct ParsedProgressUpdate {
     fraction: Option<f32>,
     work_units: Option<(usize, usize)>,
@@ -264,6 +272,7 @@ struct GuiApp {
     last_state_poll: Instant,
     last_cache_poll: Instant,
     worker: Option<CommandWorker>,
+    pending_connect_after_refresh: Option<PendingConnect>,
     command_log: VecDeque<String>,
     status_message: String,
     operation_progress: Option<OperationProgress>,
@@ -320,6 +329,7 @@ impl GuiApp {
             last_state_poll: Instant::now(),
             last_cache_poll: Instant::now(),
             worker: None,
+            pending_connect_after_refresh: None,
             command_log: VecDeque::new(),
             status_message: String::new(),
             operation_progress: None,
@@ -439,7 +449,17 @@ impl GuiApp {
             "--start".to_string(),
             self.connect_start_index.to_string(),
         ];
-        if self.connect_force_refresh {
+        // Never dial from a stale pool: refresh when the user asked for it or when the
+        // cached relay records are missing/empty/past the shared TTL. `start_connect`
+        // normally refreshes a stale pool in a separate first step (so the GUI can
+        // re-rank a selected relay against the fresh records); this keeps the invariant
+        // true for the direct path as well.
+        if connect_must_refresh_pool(
+            self.connect_force_refresh,
+            self.cache_timestamp,
+            self.cached_servers.len(),
+            now_unix_secs(),
+        ) {
             args.push("--refresh".to_string());
         }
         match self.connect_autoreconnect.as_str() {
@@ -472,13 +492,84 @@ impl GuiApp {
         args
     }
 
-    fn start_connect(&mut self) {
+    fn start_connect(&mut self, from_selected_relay: bool) {
         if self.connect_country.trim().is_empty() {
             self.status_message = "Enter a country code/name or use `all`. Multiple regions can be comma-separated (for example JP,KR).".to_string();
             return;
         }
+        if self.worker.is_some() {
+            self.status_message = "An operation is already running in this window.".to_string();
+            return;
+        }
+        // Decide from the on-disk pool, not the in-memory copy (which is only polled
+        // periodically): a pool another tool refreshed a moment ago must not be treated
+        // as stale here, and vice versa.
+        self.reload_cache();
+        if relay_pool_is_stale(self.cache_timestamp, self.cached_servers.len(), now_unix_secs()) {
+            // Update the stale relay records first, and dial only once the refreshed
+            // pool is on disk. The pending Connect is resumed by `pump_command_events`
+            // when the refresh worker finishes; if the refresh fails, Connect is not
+            // started against the stale records at all.
+            self.pending_connect_after_refresh = Some(PendingConnect {
+                selected_relay_ip: from_selected_relay
+                    .then(|| self.selected_relay_ip.clone())
+                    .flatten(),
+            });
+            let args = relay_pool_refresh_args(&self.connect_mirrors);
+            self.start_cli_command("Refresh relay pool", args, false, false);
+            if self.worker.is_some() {
+                let message = "Relay pool is missing or stale — refreshing it before connecting…";
+                self.push_log(message.to_string());
+                self.status_message = message.to_string();
+            } else {
+                // The refresh never started (e.g. no CLI service); do not leave a
+                // dangling pending Connect behind.
+                self.pending_connect_after_refresh = None;
+            }
+            return;
+        }
+        self.start_connect_now();
+    }
+
+    fn start_connect_now(&mut self) {
         let args = self.connect_args();
         self.start_cli_command("Connect", args, true, true);
+    }
+
+    /// Continue a Connect that waited for the pre-connect pool refresh. Runs after
+    /// `reload_cache`, so `cached_servers` is the refreshed pool.
+    fn resume_pending_connect(&mut self, pending: PendingConnect) {
+        let mut note: Option<String> = None;
+        if let Some(selected_ip) = pending.selected_relay_ip {
+            // The start index was taken from the stale snapshot; recompute the relay's
+            // rank in the refreshed ordering instead of dialing whatever now sits at
+            // the old index.
+            let protocol = Self::parsed_protocol(&self.connect_protocol);
+            let sort = Self::parsed_sort(&self.connect_sort);
+            match self.cached_servers.iter().find(|s| s.ip == selected_ip) {
+                Some(server) => {
+                    let server = server.clone();
+                    self.connect_start_index =
+                        selected_relay_start_index(&self.cached_servers, &server, protocol, sort)
+                            .unwrap_or(1);
+                }
+                None => {
+                    self.selected_relay_ip = None;
+                    self.connect_start_index = 1;
+                    note = Some(format!(
+                        "Selected relay {selected_ip} is no longer in the refreshed pool; \
+                         connecting from the start of the refreshed pool instead."
+                    ));
+                }
+            }
+        }
+        self.start_connect_now();
+        if self.worker.is_some()
+            && let Some(note) = note
+        {
+            self.push_log(note.clone());
+            self.status_message = note;
+        }
     }
 
     fn fetch_connect_regions(&mut self) {
@@ -798,6 +889,7 @@ impl GuiApp {
             .map(|worker| worker.receiver.try_iter().collect())
             .unwrap_or_default();
         let mut finished = false;
+        let mut finished_code: Option<i32> = None;
         for event in events {
             match event {
                 CommandEvent::Output(line) => {
@@ -863,6 +955,7 @@ impl GuiApp {
                     self.push_log(message.clone());
                     self.status_message = message.clone();
                     self.finish_operation_progress(&message, code == 0);
+                    finished_code = Some(code);
                     finished = true;
                 }
                 CommandEvent::Failed(error) => {
@@ -880,6 +973,10 @@ impl GuiApp {
             }
         }
         if finished {
+            let finished_operation = self
+                .worker
+                .as_ref()
+                .map(|worker| worker.operation.clone());
             let update_after_doctor = self
                 .worker
                 .as_ref()
@@ -903,6 +1000,26 @@ impl GuiApp {
             self.reload_cache();
             if update_after_doctor {
                 self.pending_update_check = Some(UpdateCheckMode::Diagnostics);
+            }
+            if let Some(pending) = self.pending_connect_after_refresh.take() {
+                match (finished_operation.as_deref(), finished_code) {
+                    (Some("Refresh relay pool"), Some(0)) => {
+                        self.resume_pending_connect(pending);
+                    }
+                    (Some("Refresh relay pool"), _) => {
+                        // The pool could not be updated; do not fall through to dialing
+                        // the stale records the user was shown.
+                        let message = "Relay pool refresh did not complete — Connect was not started with stale relay records. Check the log and try again.".to_string();
+                        self.push_log(message.clone());
+                        self.status_message = message;
+                    }
+                    _ => {
+                        // A different worker finished while a refresh is pending (not
+                        // expected: the refresh occupies the only worker). Keep the
+                        // pending Connect queued for the refresh result.
+                        self.pending_connect_after_refresh = Some(pending);
+                    }
+                }
             }
         }
     }
@@ -1262,7 +1379,7 @@ impl GuiApp {
         if fetch_regions_clicked {
             self.fetch_connect_regions();
         } else if connect_clicked {
-            self.start_connect();
+            self.start_connect(false);
         } else if disconnect_clicked {
             self.execute_tool_action(ToolAction::Disconnect);
         }
@@ -1452,6 +1569,13 @@ impl GuiApp {
                         ui.checkbox(
                             &mut self.connect_force_refresh,
                             "Force refresh relay pool before connecting (-r)",
+                        );
+                        ui.label(
+                            RichText::new(
+                                "A missing or out-of-date relay pool is refreshed automatically before connecting.",
+                            )
+                            .weak()
+                            .small(),
                         );
                     });
 
@@ -1748,7 +1872,7 @@ impl GuiApp {
             self.connect_start_index =
                 selected_relay_start_index(&self.cached_servers, &server, protocol, sort)
                     .unwrap_or(1);
-            self.start_connect();
+            self.start_connect(true);
         }
         ui.add_space(8.0);
         self.operation_progress_panel(ui);
@@ -2327,6 +2451,35 @@ fn country_picker_label(selection: &str, countries: &[(String, String)]) -> Stri
     }
 }
 
+/// Whether the cached relay pool must be refreshed before it may be dialed: no cache
+/// file at all, an empty pool, or records at/past the shared `CACHE_TTL_SECONDS` age
+/// (the same freshness rule `vpngate-core` applies to `servers_cache.json`).
+fn relay_pool_is_stale(cache_timestamp: Option<u64>, cached_servers: usize, now: u64) -> bool {
+    match cache_timestamp {
+        None => true,
+        Some(timestamp) => {
+            cached_servers == 0 || now.saturating_sub(timestamp) >= CACHE_TTL_SECONDS
+        }
+    }
+}
+
+/// Whether a Connect run must force a relay-pool refresh: the user ticked "Force
+/// refresh", or the records it would dial are stale (see `relay_pool_is_stale`).
+fn connect_must_refresh_pool(
+    force_refresh: bool,
+    cache_timestamp: Option<u64>,
+    cached_servers: usize,
+    now: u64,
+) -> bool {
+    force_refresh || relay_pool_is_stale(cache_timestamp, cached_servers, now)
+}
+
+fn relay_pool_refresh_args(mirrors: &str) -> Vec<String> {
+    let mut args = vec!["refresh".to_string()];
+    append_mirror_args(&mut args, mirrors);
+    args
+}
+
 fn connect_regions_fetch_args(protocol: &str, mirrors: &str) -> Vec<String> {
     let mut args = vec![
         "countries".to_string(),
@@ -2701,17 +2854,18 @@ fn strip_ansi(text: &str) -> String {
 mod tests {
     use super::{
         CONNECT_ATTEMPT_TIMEOUT_SECS, UpdateCheckMode, action_result_message, append_mirror_args,
-        connect_regions_fetch_args, country_picker_label, country_selection_contains,
-        country_selection_summary, format_age, progress_update_from_output, protocol_labels,
-        read_appended_progress_lines, relay_matches, selected_relay_start_index,
+        connect_must_refresh_pool, connect_regions_fetch_args, country_picker_label,
+        country_selection_contains, country_selection_summary, format_age,
+        progress_update_from_output, protocol_labels, read_appended_progress_lines, relay_matches,
+        relay_pool_is_stale, relay_pool_refresh_args, selected_relay_start_index,
         set_country_selection, should_prompt_for_update, strip_ansi, work_progress_is_stale,
     };
     use std::fs::{self, OpenOptions};
     use std::io::Write;
     use std::time::{SystemTime, UNIX_EPOCH};
     use vpngate_core::{
-        DesktopVersion, ProtocolFilter, RemoteDesktopVersion, SortBy, UpdateCheckCache, VpnServer,
-        installed_desktop_version, now_unix_secs,
+        CACHE_TTL_SECONDS, DesktopVersion, ProtocolFilter, RemoteDesktopVersion, SortBy,
+        UpdateCheckCache, VpnServer, installed_desktop_version, now_unix_secs,
     };
 
     fn server() -> VpnServer {
@@ -2990,6 +3144,45 @@ mod tests {
                 "http://two/en/",
             ]
         );
+    }
+
+    #[test]
+    fn stale_relay_pool_is_missing_empty_or_past_the_shared_ttl() {
+        let now = 1_700_000_000u64;
+        assert!(relay_pool_is_stale(None, 0, now));
+        assert!(relay_pool_is_stale(None, 12, now));
+        assert!(relay_pool_is_stale(Some(now), 0, now));
+        assert!(!relay_pool_is_stale(Some(now), 12, now));
+        assert!(!relay_pool_is_stale(Some(now - CACHE_TTL_SECONDS + 1), 12, now));
+        assert!(relay_pool_is_stale(Some(now - CACHE_TTL_SECONDS), 12, now));
+        assert!(relay_pool_is_stale(Some(now - 7200), 12, now));
+        // A future-dated timestamp (clock skew) saturates to age zero, matching the
+        // core cache rule.
+        assert!(!relay_pool_is_stale(Some(now + 120), 12, now));
+    }
+
+    #[test]
+    fn connect_refreshes_when_forced_or_when_the_pool_is_stale() {
+        let now = 1_700_000_000u64;
+        assert!(connect_must_refresh_pool(true, Some(now), 12, now));
+        assert!(connect_must_refresh_pool(false, None, 0, now));
+        assert!(connect_must_refresh_pool(false, Some(now - CACHE_TTL_SECONDS), 12, now));
+        assert!(!connect_must_refresh_pool(false, Some(now - 60), 12, now));
+    }
+
+    #[test]
+    fn pre_connect_pool_refresh_keeps_custom_mirrors() {
+        assert_eq!(
+            relay_pool_refresh_args("http://one/en/; http://two/en/"),
+            [
+                "refresh",
+                "--mirror",
+                "http://one/en/",
+                "--mirror",
+                "http://two/en/"
+            ]
+        );
+        assert_eq!(relay_pool_refresh_args(""), ["refresh"]);
     }
 
     #[test]
