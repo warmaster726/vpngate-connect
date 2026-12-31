@@ -168,7 +168,9 @@ jobs:
         run: node .github/scripts/validate-workflows.mjs
 
   windows:
-    needs: validate
+    # Direct dependency: this job reads needs.production-guard.outputs.checkout_sha,
+    # and the `needs` context only exposes direct dependencies.
+    needs: [production-guard, validate]
     name: Windows ${{ matrix.arch }} MSI
     runs-on: ${{ matrix.runner }}
     strategy:
@@ -385,7 +387,9 @@ jobs:
           retention-days: 14
 
   linux-x64:
-    needs: validate
+    # Direct dependency: this job reads needs.production-guard.outputs.checkout_sha,
+    # and the `needs` context only exposes direct dependencies.
+    needs: [production-guard, validate]
     name: Linux x64 click-to-run installer
     # Build on the oldest supported Ubuntu LTS runner to keep the client glibc baseline lower.
     runs-on: ubuntu-22.04
