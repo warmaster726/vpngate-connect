@@ -505,7 +505,11 @@ impl GuiApp {
         // periodically): a pool another tool refreshed a moment ago must not be treated
         // as stale here, and vice versa.
         self.reload_cache();
-        if relay_pool_is_stale(self.cache_timestamp, self.cached_servers.len(), now_unix_secs()) {
+        if relay_pool_is_stale(
+            self.cache_timestamp,
+            self.cached_servers.len(),
+            now_unix_secs(),
+        ) {
             // Update the stale relay records first, and dial only once the refreshed
             // pool is on disk. The pending Connect is resumed by `pump_command_events`
             // when the refresh worker finishes; if the refresh fails, Connect is not
@@ -973,10 +977,7 @@ impl GuiApp {
             }
         }
         if finished {
-            let finished_operation = self
-                .worker
-                .as_ref()
-                .map(|worker| worker.operation.clone());
+            let finished_operation = self.worker.as_ref().map(|worker| worker.operation.clone());
             let update_after_doctor = self
                 .worker
                 .as_ref()
@@ -3153,7 +3154,11 @@ mod tests {
         assert!(relay_pool_is_stale(None, 12, now));
         assert!(relay_pool_is_stale(Some(now), 0, now));
         assert!(!relay_pool_is_stale(Some(now), 12, now));
-        assert!(!relay_pool_is_stale(Some(now - CACHE_TTL_SECONDS + 1), 12, now));
+        assert!(!relay_pool_is_stale(
+            Some(now - CACHE_TTL_SECONDS + 1),
+            12,
+            now
+        ));
         assert!(relay_pool_is_stale(Some(now - CACHE_TTL_SECONDS), 12, now));
         assert!(relay_pool_is_stale(Some(now - 7200), 12, now));
         // A future-dated timestamp (clock skew) saturates to age zero, matching the
@@ -3166,7 +3171,12 @@ mod tests {
         let now = 1_700_000_000u64;
         assert!(connect_must_refresh_pool(true, Some(now), 12, now));
         assert!(connect_must_refresh_pool(false, None, 0, now));
-        assert!(connect_must_refresh_pool(false, Some(now - CACHE_TTL_SECONDS), 12, now));
+        assert!(connect_must_refresh_pool(
+            false,
+            Some(now - CACHE_TTL_SECONDS),
+            12,
+            now
+        ));
         assert!(!connect_must_refresh_pool(false, Some(now - 60), 12, now));
     }
 
