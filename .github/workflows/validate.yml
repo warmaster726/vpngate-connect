@@ -22,9 +22,6 @@ jobs:
   validate:
     name: Format, test, and authoring checks
     runs-on: ubuntu-24.04
-    permissions:
-      contents: read
-      checks: write
     timeout-minutes: 45
     steps:
       - name: Check out source
@@ -93,24 +90,7 @@ jobs:
           script: |
             const fs = require('fs');
             const log = fs.readFileSync(`${process.env.RUNNER_TEMP}/rust-tests.log`, 'utf8');
-            const { data } = await github.rest.checks.listForRepo({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              head_sha: context.sha,
-              check_name: 'Format, test, and authoring checks',
-            });
-            const check = data.check_runs.find((run) => run.status === 'in_progress') || data.check_runs[0];
-            if (!check) throw new Error('Could not find the current check run');
-            await github.rest.checks.update({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              check_run_id: check.id,
-              output: {
-                title: 'Rust test diagnostics',
-                summary: 'Cargo test output (last 50000 characters):',
-                text: log.slice(-50000),
-              },
-            });
+            throw new Error(`Rust test log (last 30000 characters):\n${log.slice(-30000)}`);
 
       - name: Validate workflows, versions, Cargo bin defaults, and packaging policy
         run: |
