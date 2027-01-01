@@ -752,7 +752,6 @@ jobs:
         with:
           name: vpngate-release-debian-x64
           path: ${{ runner.temp }}/vpngate-connect_*_amd64.deb
-          archive: false
           if-no-files-found: error
           retention-days: 14
 
