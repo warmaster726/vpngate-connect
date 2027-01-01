@@ -130,7 +130,7 @@ fn validate_host() -> Result<()> {
     );
     ensure!(
         cfg!(any(target_os = "windows", target_os = "linux")),
-        "VPN Gate Connect supports Windows and Linux only"
+        "The source-only host installer supports Windows and Linux; macOS uses the ad-hoc-signed .pkg package"
     );
     Ok(())
 }

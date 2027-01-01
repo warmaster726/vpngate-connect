@@ -482,6 +482,22 @@ function checkVersions() {
       `desktop/app version metadata differ: desktop=${version}, workspace=${cargo}, gui=${gui}, core=${core}`,
     );
   }
+
+  // The Cloudflare profile portal is deployed independently from the desktop release.
+  // Keep its version internally consistent without forcing it to the desktop version.
+  const webSections = parseTomlSections(
+    fs.readFileSync(path.join(ROOT, "web/Cargo.toml"), "utf8"),
+  );
+  const web = getTomlTable(webSections, "package").version;
+  const webModel = fs.readFileSync(path.join(ROOT, "web/src/model.rs"), "utf8");
+  const webAppMatch = webModel.match(/pub const APP_VERSION: &str = "([^"]+)";/);
+  const webApp = webAppMatch ? webAppMatch[1] : null;
+  if (!semverRe.test(web ?? "") || web !== webApp) {
+    fail(
+      `independent web Worker version metadata differ: Cargo=${web}, APP_VERSION=${webApp}`,
+    );
+  }
+
   const requested = (process.env.RELEASE_VERSION ?? "").trim();
   if (requested) {
     if (!semverRe.test(requested)) {
@@ -496,7 +512,7 @@ function checkVersions() {
       fail(`release tag ${process.env.GITHUB_REF_NAME} must equal workflow version ${requested}`);
     }
   }
-  console.log(`[ok] Version metadata agree on ${version}`);
+  console.log(`[ok] Desktop version metadata agree on ${version}; independent web Worker metadata agree on ${web}`);
 }
 
 export function stripXmlComments(xml) {

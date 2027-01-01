@@ -99,10 +99,10 @@ impl CooldownStore {
     pub fn save_to_path(&mut self, path: &Path) -> Result<()> {
         self.prune_expired();
         if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
+            crate::cache::ensure_dir(parent)?;
         }
         let json = serde_json::to_string_pretty(self)?;
-        std::fs::write(path, json)?;
+        crate::cache::write_file_no_follow(path, json.as_bytes(), 0o600)?;
         Ok(())
     }
 }

@@ -1,8 +1,8 @@
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD as BASE64_STD;
 
-use crate::parse::{parse_ipv4_octets, valid_dns_addr};
 use crate::model::Server;
+use crate::parse::{parse_ipv4_octets, valid_dns_addr};
 
 pub const TUNNEL_AID_DNS: &[&str] = &[
     "1.1.1.1",
@@ -39,6 +39,19 @@ pub fn sanitize_dns_list(raw_dns: Option<&str>) -> Vec<String> {
         tunnel_aid_dns()
     } else {
         parts
+    }
+}
+
+/// Accept only the platform values emitted by the portal. Unknown or missing values
+/// use the conservative generic profile, which never enables Linux-only options.
+pub fn normalize_profile_platform(raw: &str) -> &'static str {
+    match raw {
+        "macos" => "macos",
+        "linux" => "linux",
+        "windows" => "windows",
+        "ios" => "ios",
+        "android" => "android",
+        _ => "generic",
     }
 }
 
@@ -141,6 +154,7 @@ pub fn build_apple_l2tp_mobileconfig(server: &Server, dns_servers: &[String]) ->
 pub struct OvpnOpts<'a> {
     pub transport: &'a str,
     pub compat: &'a str,
+    pub platform: &'a str,
     pub dns_servers: &'a [String],
     pub windows_driver: &'a str,
 }
@@ -205,7 +219,9 @@ pub fn patch_ovpn_text(raw_text: &str, server: &Server, opts: &OvpnOpts<'_>) -> 
                     .into(),
             );
             lines_out.push("data-ciphers-fallback AES-128-CBC".into());
-            lines_out.push("disable-dco".into());
+            if opts.platform == "linux" {
+                lines_out.push("disable-dco".into());
+            }
             lines_out.push("tls-cert-profile insecure".into());
         }
         "ovpn25" => {
@@ -236,8 +252,13 @@ pub fn patch_ovpn_text(raw_text: &str, server: &Server, opts: &OvpnOpts<'_>) -> 
             lines_out.push(line);
         }
     }
-    if opts.windows_driver == "tap-windows6" || opts.windows_driver == "wintun" {
-        lines_out.push(format!("windows-driver {}", opts.windows_driver));
+    let windows_driver = if opts.platform == "windows" {
+        opts.windows_driver
+    } else {
+        ""
+    };
+    if windows_driver == "tap-windows6" || windows_driver == "wintun" {
+        lines_out.push(format!("windows-driver {windows_driver}"));
         lines_out.push("block-outside-dns".into());
     }
     lines_out.push(String::new());
@@ -304,11 +325,79 @@ mod tests {
             &OvpnOpts {
                 transport: "udp",
                 compat: "mobile3",
+                platform: "generic",
                 dns_servers: &["1.1.1.1".into(), "1.0.0.1".into()],
                 windows_driver: "",
             },
         );
         assert!(patched.contains("remote 219.100.37.10 1195"));
         assert!(!patched.contains("auth-user-pass"));
+
+        let linux = patch_ovpn_text(
+            "",
+            &srv,
+            &OvpnOpts {
+                transport: "udp",
+                compat: "ovpn26",
+                platform: "linux",
+                dns_servers: &[],
+                windows_driver: "",
+            },
+        );
+        assert!(linux.contains("disable-dco"));
+        let macos = patch_ovpn_text(
+            "",
+            &srv,
+            &OvpnOpts {
+                transport: "udp",
+                compat: "ovpn26",
+                platform: "macos",
+                dns_servers: &[],
+                windows_driver: "tap-windows6",
+            },
+        );
+        assert!(!macos.contains("disable-dco"));
+        assert!(!macos.contains("windows-driver"));
+        assert!(!macos.contains("block-outside-dns"));
+
+        let windows = patch_ovpn_text(
+            "",
+            &srv,
+            &OvpnOpts {
+                transport: "udp",
+                compat: "ovpn26",
+                platform: "windows",
+                dns_servers: &[],
+                windows_driver: "wintun",
+            },
+        );
+        assert!(windows.contains("windows-driver wintun"));
+        assert!(windows.contains("block-outside-dns"));
+        assert!(!windows.contains("disable-dco"));
+
+        let generic = patch_ovpn_text(
+            "",
+            &srv,
+            &OvpnOpts {
+                transport: "udp",
+                compat: "ovpn26",
+                platform: "generic",
+                dns_servers: &[],
+                windows_driver: "tap-windows6",
+            },
+        );
+        assert!(!generic.contains("disable-dco"));
+        assert!(!generic.contains("windows-driver"));
+        assert!(!generic.contains("block-outside-dns"));
+    }
+
+    #[test]
+    fn platform_fallback_is_explicit_and_conservative() {
+        for platform in ["macos", "linux", "windows", "ios", "android"] {
+            assert_eq!(normalize_profile_platform(platform), platform);
+        }
+        for unknown in ["", "MacIntel", "LINUX", "unknown"] {
+            assert_eq!(normalize_profile_platform(unknown), "generic");
+        }
     }
 }

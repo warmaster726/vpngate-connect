@@ -1,6 +1,6 @@
 [package]
 name = "vpngate-cli"
-description = "Censorship-resilient SoftEther VPN Gate desktop CLI (64-bit x86_64 and ARM64) for Linux and Windows 11"
+description = "Censorship-resilient SoftEther VPN Gate desktop CLI for Linux, Windows 11, and macOS Apple Silicon"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,7 +15,6 @@ name = "vpngate"
 path = "src/main.rs"
 
 [dependencies]
-serde_json.workspace = true
 tokio.workspace = true
 vpngate-core = { path = "../vpngate-core" }
 

@@ -46,19 +46,21 @@
     var isIOS = /iPad|iPhone|iPod/.test(ua) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     var isAndroid = /Android/i.test(ua);
     var isMac = !isIOS && /Macintosh|Mac OS X/i.test(ua);
+    var isLinux = /Linux|X11/i.test(ua);
     var isWin = /Windows/i.test(ua);
     if (isIOS) return { id: "ios", label: "iOS / iPadOS · Safari native profile", apple: true, mobile: true };
     if (isAndroid) return { id: "android", label: "Android · OpenVPN Connect / for Android", apple: false, mobile: true };
-    if (isMac) return { id: "macos", label: "macOS · Native L2TP + OpenVPN 2.6", apple: true, mobile: false };
+    if (isMac) return { id: "macos", label: "macOS · Apple L2TP profiles + OpenVPN 2.6", apple: true, mobile: false };
     if (isWin) return { id: "windows", label: "Windows 11 · Patched .ovpn + native CLI", apple: false, mobile: false };
-    return { id: "linux", label: "Linux · Patched .ovpn + native CLI", apple: false, mobile: false };
+    if (isLinux) return { id: "linux", label: "Linux · Patched .ovpn + native CLI", apple: false, mobile: false };
+    return { id: "generic", label: "Desktop · Patched .ovpn", apple: false, mobile: false };
   }
 
   var INSTALLER_RELEASE_URL = "https://github.com/warmaster726/vpngate-connect/releases/latest";
   var INSTALLER_INFO = {
     linux: {
-      hint: "Linux x64 · click-to-run graphical installer",
-      detail: "Download vpngate-installer-linux-x64.AppImage. It is a genuine AppImage, not a shell script, and opens the graphical installer flow when launched. Double-click it; if the download is not marked executable, enable execution in Properties → Permissions. The dialogs install or upgrade the GUI and CLI, create an app-menu shortcut, offer to launch the app, and can uninstall when opened again. Run as your desktop user, not sudo. Requires Zenity, YAD, or KDE KDialog (with qdbus for progress), and AppImage FUSE support may be needed on some distributions."
+      hint: "Linux x64 · AppImage or Debian/Ubuntu .deb",
+      detail: "Download vpngate-installer-linux-x64.AppImage for the click-to-run graphical installer, or vpngate-connect_<version>_amd64.deb for the system package. The AppImage installs or upgrades the GUI and CLI for your user, creates an app-menu shortcut, and can uninstall when opened again. Run it as your desktop user, not sudo. Graphical dialogs require Zenity, YAD, or KDE KDialog (with qdbus for progress), and AppImage FUSE support may be needed. The .deb installs the same GUI and CLI through apt or dpkg."
     },
     windows: {
       hint: "Windows x64 / ARM64 · MSI",
@@ -66,18 +68,21 @@
     },
     macos: {
       hint: "macOS Apple Silicon · ARM64 .pkg",
-      detail: "Download vpngate-installer-macos-arm64.pkg for an Apple Silicon Mac, then open it. It installs VPN Gate Connect.app directly into /Applications; open the app from Finder or Launchpad. The package is unsigned and no Intel Mac installer is published. Remove the app from /Applications to uninstall."
+      detail: "Download vpngate-installer-macos-arm64.pkg for an Apple Silicon Mac, then open it. It installs VPN Gate Connect.app into /Applications and the CLI at /usr/local/bin/vpngate; open the app from Finder or Launchpad. The app is ad-hoc signed but not notarized, and no Intel Mac installer is published. Remove the app and CLI with administrator privileges to uninstall."
+    },
+    generic: {
+      hint: "Choose the package for your desktop",
+      detail: "Your device could not be identified reliably. Choose the Linux, Windows, or macOS Apple Silicon package that matches your system from GitHub Releases; the profile generator uses a generic OpenVPN configuration until then."
     }
   };
 
   function defaultInstallOs() {
-    if (state.device && state.device.id === "windows") return "windows";
-    if (state.device && state.device.id === "macos") return "macos";
-    return "linux";
+    var id = state.device && state.device.id;
+    return INSTALLER_INFO[id] ? id : "generic";
   }
 
   function applyInstallOs(os) {
-    if (!INSTALLER_INFO[os]) os = "linux";
+    if (!INSTALLER_INFO[os]) os = "generic";
     state.installOs = os;
     var info = INSTALLER_INFO[os];
     var hint = document.getElementById("install-os-hint");
@@ -411,6 +416,7 @@
       cc: cc,
       proto: transport,
       compat: state.compat,
+      platform: (state.device && state.device.id) || "generic",
       dns: state.dns,
       udp: String(srv.udp_port || 0),
       tcp: String(srv.tcp_port || 0)

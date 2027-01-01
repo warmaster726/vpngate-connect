@@ -1,15 +1,10 @@
-//! `vpngate` — Linux/Windows VPN Gate command service for the native desktop GUI.
-//! Provides scripted CLI commands backed by the pure-Rust IKEv1/XFRM engine.
-//! 64-bit native (`x86_64` and `aarch64`). 32-bit and macOS are not supported.
+//! `vpngate` — Linux, Windows, and macOS VPN Gate command service for the native desktop GUI.
+//! Provides scripted CLI commands backed by the pure-Rust IKEv1/XFRM engine where supported.
+//! 64-bit native (`x86_64` and `aarch64`); macOS releases target Apple Silicon (`aarch64`).
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!(
-    "VPN Gate Connect desktop supports 64-bit x86_64 and aarch64 only. Build with --target x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu or x86_64-pc-windows-msvc / aarch64-pc-windows-msvc."
-);
-
-#[cfg(target_os = "macos")]
-compile_error!(
-    "VPN Gate Connect desktop no longer supports macOS. Build the desktop app for Linux (x86_64/aarch64) or Windows (x86_64/aarch64); Apple devices are served by the web profile portal."
+    "VPN Gate Connect desktop supports 64-bit x86_64 and aarch64 only. Build with --target x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc / aarch64-pc-windows-msvc, or aarch64-apple-darwin."
 );
 
 mod commands;
@@ -43,7 +38,7 @@ COMMANDS:
   list [-c CC] [-p PROTO] [-s SORT] [-n LIMIT] [-r]
                                   List matching relay servers
   connect -c <CC[,CC]|all> [-p PROTO] [-s SORT] [-n LIMIT] [--start N] [-a]
-                                  Connect using L2TP/IPsec, then OpenVPN UDP/TCP
+                                  Connect using the host's available L2TP/OpenVPN backends
   mirrors [--mirror URL]          Discover and live-probe Official VPN Gate mirrors
   status                          Show tunnel, XFRM SA, watchdog, and egress status
   refresh                         Refresh the relay pool and clear cooldowns
@@ -152,7 +147,8 @@ async fn dispatch() -> io::Result<i32> {
         set_work_progress_file(path);
     }
 
-    // Internal background daemons are still served by this command binary.
+    // Retain the legacy internal entry points for existing helper processes during upgrades.
+    // New helpers use the private environment-based native mode above.
     if raw_args.first().map(String::as_str) == Some("_monitor") {
         return Ok(run_monitor_daemon(&paths).await);
     }
@@ -351,6 +347,23 @@ async fn dispatch_commands(paths: &AppPaths, raw_args: &[String]) -> io::Result<
         ));
         return Ok(2);
     }
+    let capabilities = vpngate_core::current_capabilities();
+    if matches!(
+        operation.as_deref(),
+        Some("Connect") | Some("List relays") | Some("List countries")
+    ) && !capabilities.supports_filter(proto_filter)
+    {
+        err(&format!(
+            "{} does not support automated {:?} tunnels; choose a supported protocol.",
+            capabilities.target.as_str(),
+            proto_filter
+        ));
+        if capabilities.apple_profiles {
+            info("Apple L2TP configuration profiles remain available from the web profile portal.");
+        }
+        return Ok(2);
+    }
+    let proto_filter = vpngate_core::effective_protocol_filter(proto_filter, capabilities);
     if flag_disconnect || matches!(subcmd.as_str(), "disconnect" | "down" | "stop" | "d") {
         return cmd_disconnect(paths).await;
     }
@@ -438,6 +451,13 @@ async fn dispatch_commands(paths: &AppPaths, raw_args: &[String]) -> io::Result<
 
 #[tokio::main]
 async fn main() {
+    if let Some(mode) = vpngate_core::native::internal_mode_from_env() {
+        init_headless_session(true);
+        vpngate_core::detach_console_window();
+        let code = vpngate_core::native::run_internal_mode(mode).await;
+        std::process::exit(code);
+    }
+
     // The desktop GUI passes `--headless`. It must be honoured before *any* console Win32 call
     // (including the error path below), otherwise Windows allocates a console window for this
     // windowless child process and the GUI appears to open a command prompt.

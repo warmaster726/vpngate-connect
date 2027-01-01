@@ -83,6 +83,14 @@ pub fn cache_directory(options: &CommonArgs) -> PathBuf {
     {
         home.join(".cache/vpngate")
     }
+    #[cfg(target_os = "macos")]
+    {
+        home.join("Library/Caches/vpngate")
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
+    {
+        home.join(".cache/vpngate")
+    }
 }
 
 pub fn prepare_install<F>(options: &CommonArgs, prefix: &Path, report: &F) -> Result<()>
@@ -146,6 +154,8 @@ where
 fn current_os() -> &'static str {
     if cfg!(target_os = "windows") {
         "windows"
+    } else if cfg!(target_os = "macos") {
+        "macos"
     } else {
         "linux"
     }

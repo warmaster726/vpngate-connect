@@ -14,8 +14,8 @@ use vpngate_core::{
     MONITOR_INTERVAL_SECONDS, NM_PROFILE_PREFIX, OfficialMirrorSite, PRODUCT_VERSION,
     ProgressEvent, ProtocolFilter, ServerCacheFile, SortBy, cached_newer_than_installed,
     cleanup_existing_vpn_with_progress, default_repo_slug, detect_host_os_label,
-    engage_candidates_with_progress, filter_by_country, filter_by_protocol, find_openvpn_bin,
-    fix_owner, get_default_gateway, get_ppp_interfaces, get_public_ip_trace,
+    effective_protocol_filter, engage_candidates_with_progress, filter_by_country,
+    find_openvpn_bin, fix_owner, get_default_gateway, get_ppp_interfaces, get_public_ip_trace,
     get_running_monitor_pid, get_running_openvpn_pid, get_servers_cached_with_progress,
     get_tun_interfaces, installed_desktop_version, is_root_or_admin, latest_release_url,
     load_cached_mirrors, load_cooldowns, load_update_cache, load_watchdog_pref,
@@ -23,7 +23,8 @@ use vpngate_core::{
     query_windows_natt_rule, read_json_opt, record_update_declined, refresh_update_cache,
     run_ikev1_crypto_self_test, save_cached_mirrors, save_cooldowns, save_watchdog_pref,
     should_auto_prompt, sort_servers, spawn_auto_reconnect_monitor, stop_monitor_daemon,
-    summarize_countries, verify_l2tp_psk_vpn, wait_for_cancel_file, which_bin,
+    summarize_countries, supported_candidates, verify_l2tp_psk_vpn, wait_for_cancel_file,
+    which_bin,
 };
 
 use crate::term_ui::{
@@ -271,11 +272,10 @@ pub fn elevate_self(paths: &AppPaths, sub_args: &[String]) -> i32 {
             elevated_args.push(progress_file.display().to_string());
         }
         elevated_args.extend_from_slice(sub_args);
-        let status = Command::new("sudo")
-            .arg("-E")
-            .arg(self_exe)
-            .args(&elevated_args)
-            .status();
+        let mut command = Command::new("sudo");
+        command.arg("-E").arg(self_exe).args(&elevated_args);
+        vpngate_core::native::scrub_command_env(&mut command);
+        let status = command.status();
         match status {
             Ok(s) => s.code().unwrap_or(1),
             Err(e) => {
@@ -470,16 +470,37 @@ pub async fn cmd_countries(
                 return Ok(1);
             }
         };
-    let filtered = filter_by_protocol(&servers, proto_filter);
-    let rows = summarize_countries(&filtered);
+    let capabilities = vpngate_core::current_capabilities();
+    if !capabilities.supports_filter(proto_filter) {
+        warn(&format!(
+            "{} does not support automated {:?} tunnels; choose a supported protocol.",
+            capabilities.target.as_str(),
+            proto_filter
+        ));
+        return Ok(2);
+    }
+    let effective = effective_protocol_filter(proto_filter, capabilities);
+    let filtered = supported_candidates(&servers, proto_filter, capabilities);
+    let mut rows = summarize_countries(&filtered);
+    if !capabilities.automated_l2tp {
+        for row in &mut rows {
+            row.l2tp_count = 0;
+        }
+    }
+    if !capabilities.automated_openvpn {
+        for row in &mut rows {
+            row.openvpn_udp_count = 0;
+            row.openvpn_tcp_count = 0;
+        }
+    }
     if rows.is_empty() {
         warn(&format!(
             "No countries found for protocol filter '{}'.",
-            proto_filter.as_cli_str()
+            effective.as_cli_str()
         ));
         return Ok(1);
     }
-    print_countries_table(&rows, proto_filter.as_cli_str(), false)?;
+    print_countries_table(&rows, effective.as_cli_str(), false)?;
     Ok(0)
 }
 
@@ -503,14 +524,25 @@ pub async fn cmd_list(
                 return Ok(1);
             }
         };
-    let mut matched = filter_by_country(&filter_by_protocol(&servers, proto_filter), country);
-    sort_servers(&mut matched, sort_by, proto_filter);
+    let capabilities = vpngate_core::current_capabilities();
+    if !capabilities.supports_filter(proto_filter) {
+        warn(&format!(
+            "{} does not support automated {:?} tunnels; choose a supported protocol.",
+            capabilities.target.as_str(),
+            proto_filter
+        ));
+        return Ok(2);
+    }
+    let effective = effective_protocol_filter(proto_filter, capabilities);
+    let supported = supported_candidates(&servers, proto_filter, capabilities);
+    let mut matched = filter_by_country(&supported, country);
+    sort_servers(&mut matched, sort_by, effective);
 
     if matched.is_empty() {
         warn(&format!(
             "No servers matched country='{}' proto='{}'.",
             country.unwrap_or("ALL"),
-            proto_filter.as_cli_str()
+            effective.as_cli_str()
         ));
         return Ok(1);
     }
@@ -556,10 +588,10 @@ pub async fn cmd_list(
     let mut table_rows = Vec::with_capacity(shown.len());
     for (idx, s) in shown.iter().enumerate() {
         let mut protos = Vec::new();
-        if s.l2tp {
+        if s.l2tp && capabilities.automated_l2tp {
             protos.push("L2TP".to_string());
         }
-        if s.openvpn {
+        if s.openvpn && capabilities.automated_openvpn {
             let mut ports = Vec::new();
             if s.udp_port > 0 {
                 ports.push(format!("U:{}", s.udp_port));
@@ -632,6 +664,16 @@ pub async fn cmd_connect(paths: &AppPaths, args: &ConnectArgs) -> io::Result<i32
         );
         return Ok(1);
     }
+    let capabilities = vpngate_core::current_capabilities();
+    if !capabilities.supports_filter(args.proto_filter) {
+        err(&format!(
+            "{} does not support automated {:?} tunnels; choose a supported protocol.",
+            capabilities.target.as_str(),
+            args.proto_filter
+        ));
+        return Ok(2);
+    }
+    let effective_filter = effective_protocol_filter(args.proto_filter, capabilities);
     let auto_reconnect = args
         .auto_reconnect_override
         .unwrap_or_else(|| load_watchdog_pref(paths));
@@ -647,7 +689,7 @@ pub async fn cmd_connect(paths: &AppPaths, args: &ConnectArgs) -> io::Result<i32
             "-c".to_string(),
             args.country.clone(),
             "-p".to_string(),
-            args.proto_filter.as_cli_str().to_string(),
+            effective_filter.as_cli_str().to_string(),
             "-s".to_string(),
             args.sort_by.as_cli_str().to_string(),
             "-n".to_string(),
@@ -740,11 +782,9 @@ pub async fn cmd_connect(paths: &AppPaths, args: &ConnectArgs) -> io::Result<i32
             return Ok(1);
         }
     };
-    let mut candidates = filter_by_country(
-        &filter_by_protocol(&servers, args.proto_filter),
-        Some(&args.country),
-    );
-    sort_servers(&mut candidates, args.sort_by, args.proto_filter);
+    let supported = supported_candidates(&servers, args.proto_filter, capabilities);
+    let mut candidates = filter_by_country(&supported, Some(&args.country));
+    sort_servers(&mut candidates, args.sort_by, effective_filter);
 
     if candidates.is_empty() {
         render_progress_event(ProgressEvent::WorkProgress {
@@ -755,7 +795,7 @@ pub async fn cmd_connect(paths: &AppPaths, args: &ConnectArgs) -> io::Result<i32
         err(&format!(
             "No VPN Gate servers found for region '{}' with protocol '{}'.",
             args.country,
-            args.proto_filter.as_cli_str()
+            effective_filter.as_cli_str()
         ));
         info("Tip: Run 'vpngate countries' to see available regions for L2TP and OpenVPN.");
         render_progress_event(ProgressEvent::WorkProgress {
@@ -770,7 +810,7 @@ pub async fn cmd_connect(paths: &AppPaths, args: &ConnectArgs) -> io::Result<i32
 
     let cfg = ConnectSessionConfig {
         region_label: args.country.clone(),
-        proto_filter: args.proto_filter,
+        proto_filter: effective_filter,
         sort_by: args.sort_by,
         limit: args.limit,
         timeout_secs: args.timeout_secs,
@@ -782,8 +822,15 @@ pub async fn cmd_connect(paths: &AppPaths, args: &ConnectArgs) -> io::Result<i32
         cancel_file: args.cancel_file.clone(),
     };
 
+    let protocol_order = match effective_filter {
+        ProtocolFilter::Auto if capabilities.automated_l2tp => "L2TP/IPsec -> OVPN UDP -> OVPN TCP",
+        ProtocolFilter::Auto | ProtocolFilter::OpenVpnAny => "OVPN UDP -> OVPN TCP",
+        ProtocolFilter::Only(vpngate_core::VpnProtocol::L2tpIpsec) => "L2TP/IPsec",
+        ProtocolFilter::Only(vpngate_core::VpnProtocol::OpenVpnUdp) => "OVPN UDP",
+        ProtocolFilter::Only(vpngate_core::VpnProtocol::OpenVpnTcp) => "OVPN TCP",
+    };
     info(&format!(
-        "Selected {} candidate server(s) for region '{}' (Order: L2TP/IPsec -> OVPN UDP -> OVPN TCP) ...",
+        "Selected {} candidate server(s) for region '{}' (Order: {protocol_order}) ...",
         candidates.len(),
         args.country.to_ascii_uppercase()
     ));
@@ -919,11 +966,32 @@ pub async fn cmd_refresh(paths: &AppPaths, custom_mirrors: &[String]) -> io::Res
             }
         };
 
+    let capabilities = vpngate_core::current_capabilities();
     let l2tp_cnt = servers.iter().filter(|s| s.l2tp).count();
     let ovpn_udp_cnt = servers.iter().filter(|s| s.supports_openvpn_udp()).count();
     let ovpn_tcp_cnt = servers.iter().filter(|s| s.supports_openvpn_tcp()).count();
     let regions_cnt: BTreeSet<&str> = servers.iter().map(|s| s.country_short.as_str()).collect();
     let mirrors_cnt = load_cached_mirrors(paths).len();
+    let l2tp_line = if capabilities.automated_l2tp {
+        format!(
+            "L2TP/IPsec      : {GREEN}{BOLD}{l2tp_cnt}{RESET} advertised relay(s); automated L2TP backend available"
+        )
+    } else if capabilities.apple_profiles {
+        format!(
+            "L2TP/IPsec      : {BOLD}{l2tp_cnt}{RESET} advertised relay(s); use an Apple configuration profile (automated dialing unavailable)"
+        )
+    } else {
+        "L2TP/IPsec      : automated L2TP is unavailable on this host".to_string()
+    };
+    let openvpn_line = if capabilities.automated_openvpn {
+        format!(
+            "OpenVPN Pool    : {CYAN}{BOLD}{ovpn_udp_cnt}{RESET} UDP  |  {CYAN}{BOLD}{ovpn_tcp_cnt}{RESET} TCP"
+        )
+    } else {
+        format!(
+            "OpenVPN Pool    : {ovpn_udp_cnt} UDP / {ovpn_tcp_cnt} TCP advertised; automated OpenVPN unavailable"
+        )
+    };
 
     let box_lines = vec![
         Some(format!(
@@ -935,12 +1003,8 @@ pub async fn cmd_refresh(paths: &AppPaths, custom_mirrors: &[String]) -> io::Res
             servers.len(),
             regions_cnt.len()
         )),
-        Some(format!(
-            "L2TP/IPsec      : {GREEN}{BOLD}{l2tp_cnt}{RESET} cryptographically verified (PSK='vpn', Zero IKEv2)"
-        )),
-        Some(format!(
-            "OpenVPN Pool    : {CYAN}{BOLD}{ovpn_udp_cnt}{RESET} UDP  |  {CYAN}{BOLD}{ovpn_tcp_cnt}{RESET} TCP"
-        )),
+        Some(l2tp_line),
+        Some(openvpn_line),
         Some(format!(
             "Official Mirrors: {BOLD}{mirrors_cnt}{RESET} VPNGate mirror portal(s) cached for firewall failover"
         )),
@@ -1058,6 +1122,7 @@ pub async fn cmd_mirrors(paths: &AppPaths, custom_mirrors: &[String]) -> io::Res
 
 pub async fn cmd_status(paths: &AppPaths) -> io::Result<i32> {
     let _ = paths.ensure_dirs();
+    let capabilities = vpngate_core::current_capabilities();
     prune_stale_state_if_dead(paths);
 
     let trace = trace_public_ip_with_spinner(
@@ -1124,7 +1189,8 @@ pub async fn cmd_status(paths: &AppPaths) -> io::Result<i32> {
         )));
     }
 
-    if which_bin("nmcli").is_some()
+    if capabilities.network_manager
+        && which_bin("nmcli").is_some()
         && let Ok(out) = Command::new("nmcli")
             .args([
                 "-t",
@@ -1152,7 +1218,8 @@ pub async fn cmd_status(paths: &AppPaths) -> io::Result<i32> {
         )));
     }
 
-    if let Some(ike_st) = read_json_opt::<Ikev1StateInfo>(&paths.ikev1_state)
+    if capabilities.builtin_xfrm
+        && let Some(ike_st) = read_json_opt::<Ikev1StateInfo>(&paths.ikev1_state)
         && ike_st.status == "ready"
     {
         box_lines.push(Some(format!(
@@ -1287,6 +1354,7 @@ pub fn cmd_watchdog(paths: &AppPaths, mode_raw: &str) -> i32 {
 
 pub fn cmd_doctor(paths: &AppPaths) -> io::Result<i32> {
     let os_label = detect_host_os_label();
+    let capabilities = vpngate_core::current_capabilities();
     let mut lines: Vec<Option<String>> = vec![
         Some(format!(
             "{CYAN}{BOLD}VPN Gate v{} ({os_label}) — System Readiness & Diagnostics{RESET}",
@@ -1329,15 +1397,21 @@ pub fn cmd_doctor(paths: &AppPaths) -> io::Result<i32> {
     lines.push(None);
     let mut issues = 0usize;
 
-    // 1. Pure-Rust IKEv1 CBC + MODP-1024 + KEYMAT + UDP_ENCAP_ESPINUDP check
-    match run_ikev1_crypto_self_test() {
-        Ok(()) => lines.push(Some(format!(
-            "IKEv1 Crypto : {GREEN}READY{RESET} — Pure-Rust AES-256/128/3DES + MODP-1024 + ESPinUDP verified"
-        ))),
-        Err(e) => {
-            issues += 1;
-            lines.push(Some(format!("IKEv1 Crypto : {YELLOW}ISSUE{RESET} — {e}")));
+    // 1. Pure-Rust IKEv1 crypto is needed only for the built-in Linux/Windows L2TP engine.
+    if capabilities.automated_l2tp {
+        match run_ikev1_crypto_self_test() {
+            Ok(()) => lines.push(Some(format!(
+                "IKEv1 Crypto : {GREEN}READY{RESET} — Pure-Rust AES-256/128/3DES + MODP-1024 + ESPinUDP verified"
+            ))),
+            Err(e) => {
+                issues += 1;
+                lines.push(Some(format!("IKEv1 Crypto : {YELLOW}ISSUE{RESET} — {e}")));
+            }
         }
+    } else if capabilities.apple_profiles {
+        lines.push(Some(format!(
+            "IKEv1 Crypto : {DIM}not used by automated macOS tunnels{RESET}"
+        )));
     }
 
     // 2. Host L2TP/PPP stack & Windows 11 Admin / NAT-T readiness
@@ -1365,6 +1439,10 @@ pub fn cmd_doctor(paths: &AppPaths) -> io::Result<i32> {
                 "L2TP Engine  : {YELLOW}MISSING{RESET} — `rasdial.exe` not found"
             )));
         }
+    } else if capabilities.apple_profiles {
+        lines.push(Some(format!(
+            "L2TP Engine  : {GREEN}APPLE PROFILES{RESET} — native L2TP uses a downloaded configuration profile; automated IKEv1/XFRM is not available"
+        )));
     } else {
         let has_xl =
             which_bin("xl2tpd").is_some() || std::path::Path::new("/usr/sbin/xl2tpd").is_file();
@@ -1518,6 +1596,7 @@ fn installer_asset_for(os: &str, arch: &str) -> Option<&'static str> {
         ("linux", "x86_64") => Some("vpngate-installer-linux-x64.AppImage"),
         ("windows", "x86_64") => Some("vpngate-installer-windows-x64.msi"),
         ("windows", "aarch64") => Some("vpngate-installer-windows-arm64.msi"),
+        ("macos", "aarch64") => Some("vpngate-installer-macos-arm64.pkg"),
         _ => None,
     }
 }
@@ -1669,7 +1748,9 @@ async fn prompt_and_open_installer_release(
         );
     }
     info("Select the platform installer asset matching this host.");
-    warn("Release assets are currently unsigned; download them only from the official repository.");
+    warn(
+        "Download installers only from the official repository; see the README for platform signing and notarization status.",
+    );
     if try_open_url(&release_url) {
         ok("Requested opening the latest GitHub Release in your browser.");
     } else {
@@ -1710,7 +1791,10 @@ mod tests {
             Some("vpngate-installer-linux-x64.AppImage")
         );
         assert_eq!(installer_asset_for("linux", "aarch64"), None);
-        assert_eq!(installer_asset_for("macos", "aarch64"), None);
+        assert_eq!(
+            installer_asset_for("macos", "aarch64"),
+            Some("vpngate-installer-macos-arm64.pkg")
+        );
         assert_eq!(installer_asset_for("macos", "x86_64"), None);
     }
 

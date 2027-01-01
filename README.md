@@ -1,8 +1,8 @@
 # VPN Gate Connect
 
-Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a **100% pure-Rust networking & cryptography core** (`rustls`, pure-Rust `AES-256/128/3DES` + `MODP-1024` IKEv1, zero OpenSSL build dependency) for **64-bit Linux and Windows 11** (`x86_64` and `aarch64`).
+Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a **100% pure-Rust networking & cryptography core** (`rustls`, pure-Rust `AES-256/128/3DES` + `MODP-1024` IKEv1, zero OpenSSL build dependency) for **64-bit Linux, Windows 11, and macOS Apple Silicon**.
 
-**Architecture:** desktop is **64-bit native** — `x86_64` and ARM64 (Windows-on-ARM, aarch64 Linux). 32-bit and Windows-on-ARM x64 emulation are not supported. macOS is no longer a supported desktop target; Apple devices use the web profile portal. The web client is unchanged.
+**Architecture:** desktop is **64-bit native** — `x86_64` and ARM64 (Windows-on-ARM, aarch64 Linux, and Apple Silicon). Release packages cover Linux x64, Windows x64/ARM64, and macOS ARM64; 32-bit hosts, macOS Intel packages, and Windows-on-ARM x64 emulation are not supported. The web client remains available for mobile profile setup.
 
 ---
 
@@ -12,16 +12,17 @@ Censorship-resilient **SoftEther VPN Gate** desktop client engineered around a *
   - **1-RTT Cryptographic Pre-Flight Verification**: Verifies SoftEther `IKEv1` Aggressive Mode `HASH_R` (`PSK == "vpn"`, zero `IKEv2`) in a single UDP round-trip before dialing, pruning dead or custom-PSK volunteer nodes automatically.
   - **Built-In Pure-Rust Linux IKEv1/XFRM Engine**: Negotiates IKEv1 Phase 1 + Quick Mode NAT-T (`UDP 4500` `ESPinUDP`) and programs Linux kernel `XFRM` Security Associations directly—no `strongswan` or `libreswan` daemon conflicts.
   - **Native Windows 11 Support**: Automates Windows 11 `RASMAN`/`IKEEXT` L2TP (`AssumeUDPEncapsulationContextOnSendRule = 2`) + headless Zero-Prompt OpenVPN Community (`OpenVPN.OpenVPN`), alongside the built-in Linux IKEv1/XFRM engine and patched OpenVPN profiles.
+  - **macOS Apple Silicon Support**: Uses the native OpenVPN backend for automated connections and generates owner-only Apple `.mobileconfig` profiles for L2TP/IPsec setup. macOS does not use Linux `xl2tpd`, kernel XFRM, or NetworkManager backends; L2TP profiles are installed through macOS’s configuration UI.
 - **Multi-Layer Censorship & Firewall Resilience**
   - **Official VPN Gate Daily Mirror Sites (`sites.aspx`)**: Automatically harvests, caches (`mirrors_cache.json`), probes, and fails over to Official VPN Gate Mirror Portals (`http://<mirror>:<port>/en/` & `/api/iphone/`), including ASP.NET `C_L2TP=on` / `C_OpenVPN=on` protocol tables.
   - **HTTPS Mirror & Archive Recovery**: Enriches the relay pool from 5+ HTTPS GitHub/CDN CSV mirrors plus Internet Archive CDX & `funcra` history pools (admitting archive L2TP candidates *only* if live cryptographic `PSK == "vpn"` verification succeeds right now) and backfills 100% inline `.ovpn` certificates. Every mirror feed is fetched concurrently, so one unreachable or slow source can no longer eat the whole recovery budget.
   - **Local Failures Never Hide the Relay Pool**: A relay is penalised only when the relay itself failed. A bare TCP SYN probe is advisory until something in the same run proves that volunteer TCP ports are reachable from this network, a missing or unspawnable `openvpn` binary and an unwritable cache directory are reported as host problems instead of 30-minute relay penalties, and a pool that is *entirely* on cooldown is cleared once and dialed again. `vpngate connect -r` also clears penalties, matching the documented meaning of `--refresh`.
   - **IP-Pinned Cloudflare DoH (`1.1.1.1:443`) & Leak Protection**: Bypasses ISP DNS poisoning, uses tunnel DNS from the connection plus Cloudflare (`1.1.1.1`, `1.0.0.1`) and Google (`8.8.8.8`, `8.8.4.4`) including their IPv6 counterparts, and restores host routes, `/etc/resolv.conf` / `systemd-resolved`, and IPv6 state cleanly on teardown.
   - **Ephemeral L2TP/OpenVPN Profiles**: A device that is not connected keeps no VPN Gate profile. Each attempt writes exactly one owner-only (`0600`) OpenVPN profile, and disconnecting deletes it together with the OpenVPN log and the L2TP connection object — the NetworkManager VPN connection on Linux, or the RAS/VPN entry plus cached credentials on Windows. Cancelled connects, failed attempts, watchdog failovers, and stale sessions from a crashed run all roll the same way, and a file the OS still holds open is reported as residue instead of being silently kept.
-- **Native GUI with a retained CLI action service**
-  - `vpngate-gui` is the desktop application for Linux and Windows 11. It provides practical Connect, Relays, More actions, and System pages, light/dark themes, searchable multi-region selection, and in-layout operation progress bars.
-  - `vpngate` remains installed as a command service for the GUI and for scripted CLI use. It no longer launches an interactive terminal dashboard or GTK/VTE/terminal window.
-  - The GUI uses a per-user OS-backed singleton lock; a second GUI launch receives a clear notice. CLI worker commands do not acquire the GUI lock. GUI cancellation keeps the tunnel rollback behavior, including removal of the L2TP/OpenVPN profile; the old shared-control/observer integration is removed.
+- **Native GUI with typed native operations and retained CLI compatibility**
+  - `vpngate-gui` is the desktop application for Linux, Windows 11, and macOS Apple Silicon. It provides practical Connect, Relays, More actions, and System pages, light/dark themes, searchable multi-region selection, and in-layout operation progress bars.
+  - Normal GUI actions construct typed operations and execute them in the app or through its private elevated worker mode; they no longer build or invoke legacy `vpngate` CLI argument lists. The `vpngate` executable remains available for scripted use and backward compatibility, and does not launch an interactive terminal dashboard.
+  - The GUI uses a per-user OS-backed singleton lock; a second GUI launch receives a clear notice. GUI cancellation keeps the tunnel rollback behavior, including removal of the L2TP/OpenVPN profile; the old shared-control/observer integration is removed.
 
 ---
 
@@ -76,14 +77,17 @@ The release workflow verifies that the tag matches the checked-in version and po
 
 ### Download a platform installer
 
-Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.5.9`, without a `v` prefix). Packages are unsigned, but release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper.
+Each completed release publishes **versioned GitHub Release assets** on the [latest release page](https://github.com/warmaster726/vpngate-connect/releases/latest). Release tags exactly match `assets/desktop-version.txt` (currently `0.6.0`, without a `v` prefix). Release assets do not expire after 14 days and each installer is published as a direct file rather than an extra ZIP wrapper. The macOS app bundle is ad-hoc signed by CI, but packages are not Developer ID signed or notarized.
 
 Available installers:
 
-- **Linux x64:** `vpngate-installer-linux-x64.AppImage` is a genuine AppImage, not a shell script, and uses the standard AppImage runtime to launch the installer dialogs. Double-click it; if the download is not marked executable, open **Properties → Permissions** in your file manager and enable **Allow executing file as program** (wording varies). The graphical installer installs or upgrades the GUI and CLI for your user, creates the app-menu shortcut, and offers to launch the GUI. Open the AppImage again to upgrade/repair or uninstall. Do not use `sudo`. Graphical dialogs require Zenity, YAD, or KDE KDialog (with `qdbus` for progress). Some distributions also require AppImage FUSE support (often packaged as `libfuse2`). For a custom location, use the terminal fallback `chmod +x vpngate-installer-linux-x64.AppImage && ./vpngate-installer-linux-x64.AppImage --install-dir PATH` and pass the same `--install-dir PATH` for later upgrades or `--uninstall`.
+- **Linux x64:** `vpngate-installer-linux-x64.AppImage` is a genuine AppImage that opens the graphical installer flow. It installs or upgrades the GUI and CLI for your user, creates an app-menu shortcut, and supports managed upgrade/uninstall when opened again. Graphical dialogs require Zenity, YAD, or KDE KDialog (with `qdbus` for progress); AppImage FUSE support may also be required. For a custom location, use `./vpngate-installer-linux-x64.AppImage --install-dir PATH` and pass the same path for upgrades or `--uninstall`. **Debian/Ubuntu x64:** `vpngate-connect_<version>_amd64.deb` provides a system package with the same GUI, CLI, desktop entry, and icons; install it with the distribution’s normal `apt`/`dpkg` workflow.
 - **Windows x64:** `vpngate-installer-windows-x64.msi`; **Windows ARM64:** `vpngate-installer-windows-arm64.msi` — download and run the MSI matching the PC architecture. The per-user Start Menu shortcut **VPN Gate Connect** launches the installed desktop GUI. Uninstall or upgrade it through **Settings → Apps → Installed apps**.
+- **macOS Apple Silicon (ARM64):** `vpngate-installer-macos-arm64.pkg` installs `VPN Gate Connect.app` under `/Applications` and the companion CLI at `/usr/local/bin/vpngate`. Open the app from Finder or Launchpad. Installation requires administrator approval; remove the app and CLI with administrator privileges to uninstall. macOS Intel packages are not published. Automated OpenVPN connections require OpenVPN 2.6 or newer on `PATH` or in a standard Homebrew location (for example, `brew install openvpn`); OpenVPN is not bundled in the `.pkg`.
 
-Each installer embeds the prebuilt `vpngate-gui` desktop app and companion `vpngate` CLI and installs them directly. **No separate installer app is left installed, and installation does not download a client archive or require network access.** A matching `vpngate-client-<platform>.tar.gz` remains available as an optional standalone release asset; it is not used by the platform installers. Target platforms are Linux x64, Windows x64, and Windows ARM64. Linux ARM64 assets are not published, and no macOS installer is published. The Linux x64 binaries and native ELF launcher are built on Ubuntu 22.04; the launcher requires glibc 2.34 or newer, and the bundled app may have additional runtime requirements. Older Linux distributions are not guaranteed to run them.
+The platform packages embed the prebuilt `vpngate-gui` desktop app and companion `vpngate` CLI and install them directly. **No separate installer app is left installed, and installation does not download a client archive or require network access.** A matching `vpngate-client-<platform>.tar.gz` remains available as an optional standalone release asset; it is not used by the platform installers. Release targets are Linux x64 (AppImage and Debian/Ubuntu `.deb`), Windows x64/ARM64, and macOS ARM64. Linux ARM64 assets are not published. The Linux x64 binaries and native ELF launcher are built on Ubuntu 22.04; the launcher requires glibc 2.34 or newer, and the bundled app may have additional runtime requirements. Older Linux distributions are not guaranteed to run them.
+
+The web profile portal remains independently deployed at `0.4.4`; its Cargo package and `APP_VERSION` metadata are validated separately from the desktop `0.6.0` release metadata.
 
 ---
 
@@ -97,6 +101,7 @@ cargo install --git https://github.com/warmaster726/vpngate-connect.git --locked
 # Linux ARM64:   --target aarch64-unknown-linux-gnu
 # Windows x64:   --target x86_64-pc-windows-msvc   (or x86_64-pc-windows-gnu)
 # Windows ARM64: --target aarch64-pc-windows-msvc
+# macOS Apple Silicon: --target aarch64-apple-darwin
 
 # Option B — Clone & compile a standalone 64-bit release binary:
 git clone https://github.com/warmaster726/vpngate-connect.git
@@ -110,19 +115,19 @@ cargo build --release --locked -p vpngate-cli --target x86_64-unknown-linux-gnu
 
 ---
 
-## Native GUI and CLI Command Service
+## Native GUI and CLI compatibility
 
-The desktop app installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` CLI sits beside it so GUI actions work immediately. Installers do not download a client archive, fetch source, or compile the app on the target machine.
+The desktop app installs the prebuilt native GUI and CLI directly from each platform package. The installed application shortcut launches `vpngate-gui`; the companion `vpngate` executable remains available for scripted use and backward compatibility. Installers do not download a client archive, fetch source, or compile the app on the target machine.
 
-- **VPN Gate Connect GUI** — run `vpngate-gui` for the eframe/egui interface on Linux or Windows 11. It supports light/dark themes, connect, relay browsing, tools, status, diagnostics, watchdog, disconnect, and desktop update actions.
-- **CLI action service** — run `vpngate --help` for the retained command/subcommand and operational flag reference. With no command, `vpngate` prints help; it does not open a terminal dashboard, GTK/VTE host, or Windows Terminal window.
-- **No command-line pop-ups** — the desktop GUI is a window-only application on Windows. Every helper it starts (the companion `vpngate` service, `rasdial`, `powershell`, `taskkill`, `route`, OpenVPN, the built-in IKEv1 daemon, the reconnect watchdog, and the installer's `reg.exe`/`netsh.exe` helpers) is created with console-suppression flags, so no console window is allocated, flashed, or left behind. GUI actions pass `--headless` to `vpngate`, which also avoids re-attaching a console during UAC elevation. The installer GUI is likewise window-only, and its CLI actions keep their normal terminal output when run from a shell.
+- **VPN Gate Connect GUI** — run `vpngate-gui` for the eframe/egui interface on Linux, Windows 11, or macOS Apple Silicon. It supports light/dark themes, connect, relay browsing, tools, status, diagnostics, watchdog, disconnect, Apple profile creation, and desktop update actions.
+- **Typed native operations** — ordinary discovery, listing, status, and diagnostics execute in the GUI process. Privileged operations use a private request-file worker mode of the same executable, with OS elevation; the GUI does not construct legacy `vpngate` CLI argument lists. The CLI retains its command/subcommand interface for scripted use and does not open a terminal dashboard by default.
+- **No command-line pop-ups** — the desktop GUI is a window-only application on Windows. Native helpers and system tools are created with console-suppression flags where applicable. The legacy CLI still accepts `--headless` for compatibility, but normal GUI actions no longer depend on it.
 
-Only the GUI uses the per-user OS-backed singleton lock. GUI command actions run through the companion `vpngate` binary, and short-lived service commands remain available while the GUI is open. Connect cancellation is operation-specific and retains rollback: cancelling a connection returns after VPN Gate tunnel/profile changes are rolled back or left unchanged, and `Disconnect` removes the VPN Gate L2TP/OpenVPN profile from the device.
+Only the GUI uses the per-user OS-backed singleton lock. Connect cancellation is operation-specific and retains rollback: cancelling a connection returns after VPN Gate tunnel/profile changes are rolled back or left unchanged, and `Disconnect` removes the VPN Gate L2TP/OpenVPN profile from the device.
 
-The GUI checks for desktop updates anonymously at startup and after diagnostics. If a newer version is available, the GUI or interactive CLI offers to open the [latest GitHub Release](https://github.com/warmaster726/vpngate-connect/releases/latest); choose the installer asset matching this OS and architecture. The updater does **not** download or execute an installer automatically. Release assets are unsigned; versioned release assets remain available unless removed from GitHub. `vpngate update -y` opens the release page without a confirmation prompt. Privileged actions use Windows UAC or Linux `pkexec` where available. If a Linux system has no polkit agent, run a privileged CLI command from a terminal with `sudo` when required (for example, `sudo vpngate connect -c JP`).
+The GUI checks for desktop updates anonymously at startup and after diagnostics. If a newer version is available, the GUI or interactive CLI offers to open the [latest GitHub Release](https://github.com/warmaster726/vpngate-connect/releases/latest); choose the installer asset matching this OS and architecture. The updater does **not** download or execute an installer automatically. Release assets remain available unless removed from GitHub; macOS packages are ad-hoc signed but not notarized. `vpngate update -y` opens the release page without a confirmation prompt. Privileged actions use Windows UAC, Linux `pkexec`/`sudo`, or macOS administrator approval through `osascript`. If a Linux system has no polkit agent, run a privileged CLI command from a terminal with `sudo` when required (for example, `sudo vpngate connect -c JP`).
 
-The platform packages embed the prebuilt CLI and GUI and install the Desktop app directly without downloading a client archive. Linux creates a native application-menu entry, and Windows creates one **VPN Gate Connect** Start Menu shortcut. Every normal app entry point launches the GUI, with `vpngate` beside it for CLI actions. No separate installer app is installed, and no GTK/VTE launcher is built. Optional standalone client archives remain separate release assets.
+The platform packages embed the prebuilt CLI and GUI and install the desktop app directly without downloading a client archive. Linux creates a native application-menu entry, Windows creates one **VPN Gate Connect** Start Menu shortcut, and macOS installs an application bundle plus `/usr/local/bin/vpngate`. No separate installer app is installed, and no GTK/VTE launcher is built. Optional standalone client archives remain separate release assets.
 
 Build manually from a local clone:
 
@@ -144,14 +149,14 @@ vpngate                        # With no command, print help; no terminal dashbo
 vpngate-gui                    # Open the native VPN Gate Connect desktop GUI
 vpngate countries              # View unified countries & protocol summary table
 vpngate list -c JP -n 15       # List top 15 servers in Japan
-vpngate connect -c JP          # Auto-connect to Japan (L2TP/IPsec -> OVPN UDP -> OVPN TCP)
+vpngate connect -c JP          # Auto-connect to Japan (platform-appropriate L2TP/OpenVPN cascade)
 vpngate connect -c JP -r       # Same, forcing a pool refresh that also clears relay penalties
 vpngate connect -c JP,KR       # Japan and Korea, one sorted walk (repeat -c JP -c KR)
-vpngate connect -c KR -p l2tp  # Connect using verified PSK='vpn' L2TP/IPsec only
+vpngate connect -c KR -p l2tp  # Linux/Windows L2TP only; macOS uses an Apple profile instead
 vpngate mirrors                # Discover & live-probe Official VPNGate Mirror Sites
 vpngate --mirror http://host:port/en/ refresh
 vpngate cooldowns reset        # Clear failed-relay penalties without refreshing the pool
-vpngate status                 # Check live tunnel, kernel XFRM SA, watchdog & Cloudflare egress IP
+vpngate status                 # Check tunnel, watchdog & Cloudflare egress IP (XFRM on Linux)
 vpngate watchdog on            # Arm 15s background Auto-Reconnect Watchdog
 vpngate doctor                 # Run IKEv1 crypto, L2TP/XFRM, OpenVPN & gateway diagnostics
 vpngate disconnect             # Tear down VPN, remove L2TP/OpenVPN profiles, restore routes, DNS & firewall
@@ -159,7 +164,9 @@ vpngate update                 # Check public main; open latest Release for a ne
 vpngate upgrade                # Same as `vpngate update`
 ```
 
-The GUI checks for a newer desktop at **startup** and after diagnostics. Direct CLI `doctor` commands also check when run interactively unless `--no-update-check` is supplied. Version checks use anonymous HTTPS (no GitHub account or 2FA); **GitHub raw `main` is authoritative** and jsDelivr is only a fallback. If a newer version is found, the GUI or interactive CLI doctor can open the latest GitHub Release. Download and run the installer asset matching your OS and architecture. The updater never downloads or executes an installer automatically. Release assets are unsigned; `vpngate update -y` opens the release page without a second prompt. Pool refresh stays `vpngate refresh`.
+The GUI checks for a newer desktop at **startup** and after diagnostics. Direct CLI `doctor` commands also check when run interactively unless `--no-update-check` is supplied. Version checks use anonymous HTTPS (no GitHub account or 2FA); **GitHub raw `main` is authoritative** and jsDelivr is only a fallback. If a newer version is found, the GUI or interactive CLI doctor can open the latest GitHub Release. Download and run the installer asset matching your OS and architecture. The updater never downloads or executes an installer automatically. macOS packages are ad-hoc signed but not notarized; `vpngate update -y` opens the release page without a second prompt. Pool refresh stays `vpngate refresh`.
+
+On macOS, `Auto` selects the available automated OpenVPN transports rather than the Linux L2TP/XFRM backend. To use L2TP/IPsec, choose **Create Apple L2TP profile** in the GUI’s More actions page, then install the generated `.mobileconfig` through macOS Settings.
 
 ---
 
@@ -169,13 +176,13 @@ The GUI checks for a newer desktop at **startup** and after diagnostics. Direct 
 vpngate-connect/
 ├── crates/
 │   ├── vpngate-core/      # Pure-Rust discovery, Official Mirrors, DoH, IKEv1/XFRM & desktop tunnel engine
-│   ├── vpngate-cli/       # `vpngate` CLI command service for GUI and scripted use
+│   ├── vpngate-cli/       # `vpngate` scripted CLI and compatibility frontend
 │   └── vpngate-gui/       # Native eframe/egui GUI (`vpngate-gui`, separate Cargo workspace)
 ├── crates/vpngate-installer/ # Source-only Rust maintenance utility for archive-based installs; not shipped in Desktop packages
-├── installer-packaging/    # Direct Windows MSI and Linux AppImage packaging recipes
+├── installer-packaging/    # Windows MSI, Linux AppImage/Debian, and macOS package recipes
 ├── .github/workflows/
-│   ├── build-installers.yml # Builds direct Desktop installers and optional archives, then live-tests them
-│   └── publish-release.yml  # Runs the validated matrix on a version tag, then publishes assets
+│   ├── build-installers.yml # Builds, tests, and publishes the platform package matrix
+│   └── validate.yml         # Formatting, tests, authoring checks, and web Worker validation
 ├── assets/                 # Desktop app icon (gate mark, no VG glyph) — SVG / PNG / Windows ICO
 ├── vpngate-gui.desktop     # Native VPN Gate Connect desktop entry
 └── web/                    # Isolated Cloudflare Workers Web Profile Portal (.mobileconfig & .ovpn export)
