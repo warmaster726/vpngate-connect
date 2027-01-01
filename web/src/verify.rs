@@ -35,7 +35,7 @@ fn verify_record_ttl(rec: &VerifyRec) -> u64 {
 
 fn wait_until_put(ctx: &Context, url: String, body: String, max_age: u64) {
     ctx.wait_until(async move {
-        let mut headers = worker::Headers::new();
+        let headers = worker::Headers::new();
         let _ = headers.set("Content-Type", "application/json");
         let _ = headers.set("Cache-Control", &format!("public, max-age={max_age}"));
         if let Ok(resp) = Response::ok(body) {
@@ -231,8 +231,8 @@ fn parse_openvpn_hard_reset_reply(buf: &[u8], client_sid: &[u8; 8]) -> bool {
 }
 
 async fn with_timeout<T>(ms: u32, fut: impl std::future::Future<Output = T>) -> Option<T> {
-    let mut f = pin!(fut);
-    let mut t = pin!(TimeoutFuture::new(ms));
+    let f = pin!(fut);
+    let t = pin!(TimeoutFuture::new(ms));
     match select(f, t).await {
         Either::Left((v, _)) => Some(v),
         Either::Right(_) => None,

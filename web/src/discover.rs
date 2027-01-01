@@ -14,7 +14,7 @@ use crate::model::{
 use crate::parse::{
     extract_aspnet_fields, merge_mirror_lists, normalize_mirror_base_url, parse_mirror_sites_html,
     parse_sdise_csv_into, parse_vpngate_csv_into, parse_vpngate_html_into, sort_servers_desktop,
-    summarize_countries, valid_public_ipv4,
+    summarize_countries,
 };
 use crate::timeutil::now_ms;
 
@@ -583,7 +583,7 @@ pub async fn get_pool_snapshot(
     if custom_mirror.is_empty() && !fresh.public_payload.servers.is_empty() {
         POOL_MEM.with(|c| *c.borrow_mut() = Some(fresh.clone()));
         if let Ok(body) = serde_json::to_string(&fresh) {
-            let mut headers = worker::Headers::new();
+            let headers = worker::Headers::new();
             let _ = headers.set("Content-Type", "application/json");
             let _ = headers.set(
                 "Cache-Control",
