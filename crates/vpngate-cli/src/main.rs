@@ -19,7 +19,7 @@ use commands::{
     cmd_mirrors, cmd_probe, cmd_refresh, cmd_reset_cooldowns, cmd_status, cmd_upgrade,
     cmd_watchdog, set_no_elevate_requested, set_skip_update_check, set_uac_already_attempted,
 };
-use term_ui::{err, init_console, init_headless_session, print_line, set_work_progress_file};
+use term_ui::{err, info, init_console, init_headless_session, print_line, set_work_progress_file};
 use vpngate_core::{
     AppPaths, PRODUCT_VERSION, ProtocolFilter, SortBy, assert_supported_native_host,
     run_ikev1_daemon, run_monitor_daemon, tunnel_aid_dns_cli,
