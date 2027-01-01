@@ -686,7 +686,6 @@ impl GuiApp {
             .with_io(cancel_file.clone(), progress_file.clone());
         let (sender, receiver) = mpsc::channel();
         let worker_cancel_file = cancel_file.clone();
-        let worker_progress_file = progress_file.clone();
         thread::spawn(move || {
             run_native_worker(worker_binary, request, paths, requires_privilege, sender);
         });
@@ -752,7 +751,7 @@ impl GuiApp {
             self.status_message = "The connect cancellation channel is unavailable.".to_string();
             return;
         };
-        match vpngate_core::cache::create_new_file_no_follow(path, b"", 0o600) {
+        match vpngate_core::cache::create_new_file_no_follow(&path, b"", 0o600) {
             Ok(_) => {
                 if let Some(worker) = &mut self.worker {
                     worker.cancel_requested = true;

@@ -126,7 +126,7 @@ mod imp {
         let flags =
             libc::O_WRONLY | libc::O_CREAT | libc::O_TRUNC | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: the parent fd and name are valid; O_NOFOLLOW rejects a final symlink.
-        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::mode_t) };
+        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::c_uint) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -161,7 +161,7 @@ mod imp {
         let name = c_string(name)?;
         let flags = libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: the parent fd and name are valid; O_NOFOLLOW rejects a final symlink.
-        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::mode_t) };
+        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::c_uint) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -178,7 +178,7 @@ mod imp {
         let flags =
             libc::O_WRONLY | libc::O_CREAT | libc::O_APPEND | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: the parent fd and name are valid; O_NOFOLLOW rejects a final symlink.
-        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::mode_t) };
+        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::c_uint) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -197,7 +197,7 @@ mod imp {
         let flags =
             libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC;
         // SAFETY: the parent fd and name are valid; O_EXCL|O_NOFOLLOW rejects existing links.
-        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::mode_t) };
+        let fd = unsafe { libc::openat(parent.0, name.as_ptr(), flags, mode as libc::c_uint) };
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
