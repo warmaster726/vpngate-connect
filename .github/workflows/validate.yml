@@ -69,7 +69,17 @@ jobs:
           retention-days: 3
 
       - name: Run Rust installer, updater, core, and CLI tests
-        run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
+        shell: bash
+        run: |
+          set -uo pipefail
+          log="$RUNNER_TEMP/rust-tests.log"
+          CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli >"$log" 2>&1
+          status=$?
+          cat "$log"
+          if [ "$status" -ne 0 ]; then
+            grep -E 'error(\[|:)|panicked|FAILED|failures:' "$log" | head -80 | sed 's/^/::error::/' || true
+          fi
+          exit "$status"
 
       - name: Validate workflows, versions, Cargo bin defaults, and packaging policy
         run: |
