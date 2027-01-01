@@ -69,33 +69,7 @@ jobs:
           retention-days: 3
 
       - name: Run Rust installer, updater, core, and CLI tests
-        shell: bash
-        run: |
-          set -uo pipefail
-          log="$RUNNER_TEMP/rust-tests.log"
-          CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli >"$log" 2>&1
-          status=$?
-          if [ "$status" -ne 0 ]; then
-            echo "::error::Rust test command failed with status $status"
-            head -80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/' || true
-            tail -80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/' || true
-          fi
-          cat "$log"
-          exit "$status"
-
-      - name: Publish Rust test diagnostics
-        if: failure()
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const fs = require('fs');
-            const log = fs.readFileSync(`${process.env.RUNNER_TEMP}/rust-tests.log`, 'utf8');
-            const clean = log.replace(/\u001b\[[0-9;]*m/g, '');
-            const lines = clean.split(/\r?\n/);
-            const errorLines = lines.map((line, index) => /error(\[|:)|panicked|FAILED|failures:|Caused by:/i.test(line) ? index : -1).filter((index) => index >= 0);
-            const last = errorLines.length ? errorLines[errorLines.length - 1] : lines.length - 1;
-            const excerpt = lines.slice(Math.max(0, last - 8), Math.min(lines.length, last + 30)).join('\n');
-            throw new Error(excerpt.slice(0, 1800) || clean.slice(-1800));
+        run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
 
       - name: Validate workflows, versions, Cargo bin defaults, and packaging policy
         run: |
