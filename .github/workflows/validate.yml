@@ -77,7 +77,9 @@ jobs:
           status=$?
           cat "$log"
           if [ "$status" -ne 0 ]; then
-            grep -E 'error(\[|:)|panicked|FAILED|failures:' "$log" | head -80 | sed 's/^/::error::/' || true
+            echo "::error::Rust test command failed with status $status"
+            head -80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/' || true
+            tail -80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/' || true
           fi
           exit "$status"
 
