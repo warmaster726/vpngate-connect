@@ -90,7 +90,12 @@ jobs:
           script: |
             const fs = require('fs');
             const log = fs.readFileSync(`${process.env.RUNNER_TEMP}/rust-tests.log`, 'utf8');
-            throw new Error(`Rust test log (last 30000 characters):\n${log.slice(-30000)}`);
+            const clean = log.replace(/\u001b\[[0-9;]*m/g, '');
+            const lines = clean.split(/\r?\n/);
+            const errorLines = lines.map((line, index) => /error(\[|:)|panicked|FAILED|failures:|Caused by:/i.test(line) ? index : -1).filter((index) => index >= 0);
+            const last = errorLines.length ? errorLines[errorLines.length - 1] : lines.length - 1;
+            const excerpt = lines.slice(Math.max(0, last - 8), Math.min(lines.length, last + 30)).join('\n');
+            throw new Error(excerpt.slice(0, 1800) || clean.slice(-1800));
 
       - name: Validate workflows, versions, Cargo bin defaults, and packaging policy
         run: |
