@@ -34,7 +34,8 @@ mod edge {
     use crate::parse::valid_public_ipv4;
     use crate::portal::{render_portal_html, ICON_SVG};
     use crate::profile::{
-        build_apple_l2tp_mobileconfig, build_patched_ovpn, patch_ovpn_text, sanitize_dns_list, OvpnOpts,
+        OvpnOpts, build_apple_l2tp_mobileconfig, build_patched_ovpn, normalize_profile_platform,
+        patch_ovpn_text, sanitize_dns_list,
     };
     use crate::timeutil::now_ms;
     use crate::verify::{
@@ -150,7 +151,12 @@ mod edge {
                 _ => "mobile3",
             };
             let dns = sanitize_dns_list(Some(&param(&url, "dns")));
-            let win_drv = param(&url, "windows_driver");
+            let platform = normalize_profile_platform(&param(&url, "platform"));
+            let win_drv = if platform == "windows" {
+                param(&url, "windows_driver")
+            } else {
+                String::new()
+            };
             let gate = assert_verified_for_profile(&ctx, &ip, transport).await;
             if let Some(err) = gate.error {
                 return json_response(
@@ -179,6 +185,7 @@ mod edge {
                 &OvpnOpts {
                     transport,
                     compat,
+                    platform,
                     dns_servers: &dns,
                     windows_driver: &win_drv,
                 },
@@ -505,6 +512,7 @@ mod edge {
             &OvpnOpts {
                 transport: "udp",
                 compat: "mobile3",
+                platform: "generic",
                 dns_servers: &["1.1.1.1".into(), "1.0.0.1".into()],
                 windows_driver: "",
             },

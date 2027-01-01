@@ -645,11 +645,268 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
+  debian-x64:
+    needs: [production-guard, validate]
+    name: Debian and Ubuntu x64 package
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Verify validated source commit
+        shell: bash
+        env:
+          VALIDATED_SHA: ${{ needs.production-guard.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          if [[ ! "$VALIDATED_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$VALIDATED_SHA" ]]; then
+            echo "::error title=Validated source mismatch::Expected $VALIDATED_SHA, checked out $actual_sha."
+            exit 1
+          fi
+
+      - name: Install native Rust GUI build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config curl file dpkg-dev desktop-file-utils \
+            libwayland-dev libwayland-cursor0 libwayland-egl1 \
+            libxkbcommon-dev libxkbcommon-x11-0 libxkbcommon-x11-dev \
+            libx11-dev libxrandr-dev libxi-dev libxcursor-dev libxinerama-dev \
+            libegl1-mesa-dev libgl1-mesa-dev libfontconfig1-dev
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Build Debian client package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < assets/desktop-version.txt)"
+          cargo build --locked --release --package vpngate-cli --bin vpngate
+          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml --bin vpngate-gui
+          actual_version="$(target/release/vpngate --version)"
+          printf '%s\n' "$actual_version"
+          if [[ "$actual_version" != *"$version"* ]]; then
+            echo "::error::CLI version $actual_version does not match desktop version $version."
+            exit 1
+          fi
+
+          deb="$RUNNER_TEMP/vpngate-connect_${version}_amd64.deb"
+          debroot="$RUNNER_TEMP/vpngate-connect-debian-root"
+          mkdir -p "$debroot/usr/bin" \
+            "$debroot/usr/share/applications" \
+            "$debroot/usr/share/icons/hicolor/512x512/apps" \
+            "$debroot/usr/share/doc/vpngate-connect" \
+            "$debroot/DEBIAN"
+          install -m 0755 target/release/vpngate "$debroot/usr/bin/vpngate"
+          install -m 0755 crates/vpngate-gui/target/release/vpngate-gui "$debroot/usr/bin/vpngate-gui"
+          install -m 0644 assets/vpngate-512.png \
+            "$debroot/usr/share/icons/hicolor/512x512/apps/vpngate-connect.png"
+          install -m 0644 LICENSE "$debroot/usr/share/doc/vpngate-connect/copyright"
+          cat > "$debroot/usr/share/applications/vpngate-connect.desktop" <<'EOF'
+          [Desktop Entry]
+          Type=Application
+          Name=VPN Gate Connect
+          Comment=Connect with VPN Gate relays
+          Exec=vpngate-gui
+          Icon=vpngate-connect
+          Categories=Network;Utility;
+          Terminal=false
+          StartupNotify=true
+          EOF
+          desktop-file-validate "$debroot/usr/share/applications/vpngate-connect.desktop"
+          cat > "$debroot/DEBIAN/control" <<EOF
+          Package: vpngate-connect
+          Version: $version
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Maintainer: warmaster726 <warmaster726@users.noreply.github.com>
+          Depends: libc6 (>= 2.34), libgcc-s1, libwayland-client0, libwayland-cursor0, libwayland-egl1, libxkbcommon0, libxkbcommon-x11-0, libx11-6, libxcursor1, libxi6, libxrandr2, libxinerama1, libegl1, libgl1, libfontconfig1, libfreetype6
+          Description: Native VPN Gate Connect desktop client
+          EOF
+          dpkg-deb --build --root-owner-group "$debroot" "$deb"
+          dpkg-deb --info "$deb"
+          dpkg-deb --contents "$deb" > "$RUNNER_TEMP/debian-package-contents.txt"
+          grep -Fq './usr/bin/vpngate' "$RUNNER_TEMP/debian-package-contents.txt"
+          grep -Fq './usr/bin/vpngate-gui' "$RUNNER_TEMP/debian-package-contents.txt"
+          grep -Fq './usr/share/applications/vpngate-connect.desktop' "$RUNNER_TEMP/debian-package-contents.txt"
+
+          smoke="$RUNNER_TEMP/vpngate-debian-smoke"
+          dpkg-deb --extract "$deb" "$smoke"
+          test -x "$smoke/usr/bin/vpngate"
+          test -x "$smoke/usr/bin/vpngate-gui"
+          test -f "$smoke/usr/share/applications/vpngate-connect.desktop"
+          smoke_version="$("$smoke/usr/bin/vpngate" --version)"
+          printf '%s\n' "$smoke_version"
+          if [[ "$smoke_version" != *"$version"* ]]; then
+            echo "::error::Extracted CLI version $smoke_version does not match desktop version $version."
+            exit 1
+          fi
+
+      - name: Upload Debian release asset
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-release-debian-x64
+          path: ${{ runner.temp }}/vpngate-connect_*_amd64.deb
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+
+  macos-arm64:
+    needs: [production-guard, validate]
+    name: macOS Apple Silicon package
+    runs-on: macos-26
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v7
+
+      - name: Verify validated source commit
+        shell: bash
+        env:
+          VALIDATED_SHA: ${{ needs.production-guard.outputs.checkout_sha }}
+        run: |
+          set -euo pipefail
+          actual_sha="$(git rev-parse --verify HEAD)"
+          if [[ ! "$VALIDATED_SHA" =~ ^[0-9a-f]{40}$ || "$actual_sha" != "$VALIDATED_SHA" ]]; then
+            echo "::error title=Validated source mismatch::Expected $VALIDATED_SHA, checked out $actual_sha."
+            exit 1
+          fi
+          test "$(uname -m)" = "arm64"
+
+      - name: Install stable Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Build macOS client archive and application package
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(tr -d '\r\n' < assets/desktop-version.txt)"
+          cargo build --locked --release --package vpngate-cli --bin vpngate
+          cargo build --locked --release --manifest-path crates/vpngate-gui/Cargo.toml --bin vpngate-gui
+          actual_version="$(target/release/vpngate --version)"
+          printf '%s\n' "$actual_version"
+          if [[ "$actual_version" != *"$version"* ]]; then
+            echo "::error::CLI version $actual_version does not match desktop version $version."
+            exit 1
+          fi
+
+          app="$RUNNER_TEMP/VPN Gate Connect.app"
+          mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+          install -m 0755 target/release/vpngate "$app/Contents/MacOS/vpngate"
+          install -m 0755 crates/vpngate-gui/target/release/vpngate-gui "$app/Contents/MacOS/vpngate-gui"
+          iconset="$RUNNER_TEMP/vpngate.iconset"
+          mkdir -p "$iconset"
+          sips -z 16 16 assets/vpngate-512.png --out "$iconset/icon_16x16.png" >/dev/null
+          sips -z 32 32 assets/vpngate-512.png --out "$iconset/icon_16x16@2x.png" >/dev/null
+          sips -z 32 32 assets/vpngate-512.png --out "$iconset/icon_32x32.png" >/dev/null
+          sips -z 64 64 assets/vpngate-512.png --out "$iconset/icon_32x32@2x.png" >/dev/null
+          sips -z 128 128 assets/vpngate-512.png --out "$iconset/icon_128x128.png" >/dev/null
+          sips -z 256 256 assets/vpngate-512.png --out "$iconset/icon_128x128@2x.png" >/dev/null
+          sips -z 256 256 assets/vpngate-512.png --out "$iconset/icon_256x256.png" >/dev/null
+          sips -z 512 512 assets/vpngate-512.png --out "$iconset/icon_256x256@2x.png" >/dev/null
+          sips -z 512 512 assets/vpngate-512.png --out "$iconset/icon_512x512.png" >/dev/null
+          sips -z 1024 1024 assets/vpngate-512.png --out "$iconset/icon_512x512@2x.png" >/dev/null
+          sips -z 1024 1024 assets/vpngate-512.png --out "$iconset/icon_1024x1024.png" >/dev/null
+          iconutil -c icns "$iconset" -o "$app/Contents/Resources/vpngate.icns"
+          cat > "$app/Contents/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0">
+          <dict>
+            <key>CFBundleIdentifier</key><string>net.vpngate.connect</string>
+            <key>CFBundleName</key><string>VPN Gate Connect</string>
+            <key>CFBundleDisplayName</key><string>VPN Gate Connect</string>
+            <key>CFBundleExecutable</key><string>vpngate-gui</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>$version</string>
+            <key>CFBundleVersion</key><string>$version</string>
+            <key>CFBundleIconFile</key><string>vpngate</string>
+            <key>LSMinimumSystemVersion</key><string>12.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+          </dict>
+          </plist>
+          EOF
+          plutil -lint "$app/Contents/Info.plist"
+          codesign --sign - --force "$app/Contents/MacOS/vpngate"
+          codesign --sign - --force "$app/Contents/MacOS/vpngate-gui"
+          codesign --sign - --force --deep "$app"
+          codesign --verify --deep --strict "$app"
+
+          archive="$RUNNER_TEMP/vpngate-client-macos-arm64.tar.gz"
+          cargo run --locked --release -p vpngate-installer --bin vpngate-installer -- package-client \
+            --repository-root "$GITHUB_WORKSPACE" \
+            --cli "$app/Contents/MacOS/vpngate" \
+            --gui "$app/Contents/MacOS/vpngate-gui" \
+            --target macos-arm64 \
+            --version "$version" \
+            --output "$archive"
+
+          pkgroot="$RUNNER_TEMP/vpngate-macos-pkgroot"
+          mkdir -p "$pkgroot/Applications" "$pkgroot/usr/local/bin"
+          cp -R "$app" "$pkgroot/Applications/"
+          install -m 0755 "$app/Contents/MacOS/vpngate" "$pkgroot/usr/local/bin/vpngate"
+          package="$RUNNER_TEMP/vpngate-installer-macos-arm64.pkg"
+          pkgbuild --root "$pkgroot" --identifier net.vpngate.connect \
+            --version "$version" --install-location / --ownership recommended "$package"
+          pkgutil --payload-files "$package" > "$RUNNER_TEMP/macos-pkg-payload.txt"
+          grep -Fq 'Applications/VPN Gate Connect.app/Contents/MacOS/vpngate-gui' "$RUNNER_TEMP/macos-pkg-payload.txt"
+          grep -Fq 'usr/local/bin/vpngate' "$RUNNER_TEMP/macos-pkg-payload.txt"
+
+          expanded="$RUNNER_TEMP/vpngate-macos-pkg-expanded"
+          pkgutil --expand-full "$package" "$expanded"
+          shopt -s nullglob
+          payload_candidates=("$expanded/Payload" "$expanded"/*/Payload "$expanded")
+          payload_root=""
+          for candidate in "${payload_candidates[@]}"; do
+            if [[ -x "$candidate/Applications/VPN Gate Connect.app/Contents/MacOS/vpngate-gui" \
+              && -x "$candidate/usr/local/bin/vpngate" ]]; then
+              payload_root="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$payload_root" ]]; then
+            echo "Could not locate the expanded macOS application and CLI payload under $expanded" >&2
+            find "$expanded" -maxdepth 6 -print >&2
+            exit 1
+          fi
+          expanded_version="$("$payload_root/usr/local/bin/vpngate" --version)"
+          printf '%s\n' "$expanded_version"
+          if [[ "$expanded_version" != *"$version"* ]]; then
+            echo "::error::Expanded macOS CLI version $expanded_version does not match desktop version $version."
+            exit 1
+          fi
+
+      - name: Upload macOS smoke-test diagnostics on failure
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-installer-macos-arm64-smoke-diagnostics
+          path: |
+            ${{ runner.temp }}/macos-pkg-payload.txt
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload macOS release assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: vpngate-release-macos-arm64
+          path: |
+            ${{ runner.temp }}/vpngate-installer-macos-arm64.pkg
+            ${{ runner.temp }}/vpngate-client-macos-arm64.tar.gz
+          if-no-files-found: error
+          retention-days: 14
+
   publish-release:
     # Publishing is production-only: the guard approved a production ref, and every platform
     # gate passed. Non-production runs never reach this job.
     if: ${{ success() && !inputs.dry_run && needs.production-guard.result == 'success' }}
-    needs: [production-guard, validate, windows, linux-x64]
+    needs: [production-guard, validate, windows, linux-x64, debian-x64, macos-arm64]
     name: Publish versioned GitHub Release
     runs-on: ubuntu-24.04
     concurrency:
@@ -691,8 +948,8 @@ jobs:
           tag="$RELEASE_VERSION"
           shopt -s nullglob
           assets=(release-assets/*)
-          if [[ "${#assets[@]}" -ne 6 ]]; then
-            printf '::error::Expected six tested release assets, found %s.\n' "${#assets[@]}"
+          if [[ "${#assets[@]}" -ne 9 ]]; then
+            printf '::error::Expected nine tested release assets, found %s.\n' "${#assets[@]}"
             printf '%s\n' "${assets[@]}"
             exit 1
           fi
@@ -703,6 +960,9 @@ jobs:
             vpngate-client-windows-arm64.tar.gz
             vpngate-installer-linux-x64.AppImage
             vpngate-client-linux-x64.tar.gz
+            "vpngate-connect_${RELEASE_VERSION}_amd64.deb"
+            vpngate-installer-macos-arm64.pkg
+            vpngate-client-macos-arm64.tar.gz
           )
           for expected in "${expected_assets[@]}"; do
             if [[ ! -f "release-assets/$expected" ]]; then

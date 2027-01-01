@@ -14,12 +14,12 @@
 //! naming rules and the deletion helpers so the tunnel engine, the CLI, and the desktop GUI
 //! all agree on what a profile artefact is.
 
-use std::fs::{self, OpenOptions};
-use std::io::{self, Write};
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::cache::{AppPaths, fix_owner};
+use crate::cache::{AppPaths, ensure_dir, fix_owner, write_file_no_follow};
 
 /// Prefix shared by every VPN Gate profile file and NetworkManager connection name.
 pub const PROFILE_PREFIX: &str = "vpngate-";
@@ -118,24 +118,11 @@ pub fn purge_l2tp_scratch_files(paths: &AppPaths) -> Vec<PathBuf> {
 /// created `0600` instead of inheriting the umbrella of the process umask.
 pub fn write_private_profile(path: &Path, contents: &str) -> io::Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        ensure_dir(parent)?;
     }
-    let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(contents.as_bytes())?;
-    file.flush()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // `mode` only applies on creation; reused profile paths get the same guarantee.
-        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
-    }
+    // `mode` only applies on creation; the opened file receives the same guarantee on
+    // reuse, without a pathname-based chmod that could follow a replaced symlink.
+    write_file_no_follow(path, contents.as_bytes(), 0o600)?;
     fix_owner(path);
     Ok(())
 }
@@ -320,5 +307,44 @@ mod tests {
             .permissions()
             .mode();
         assert_eq!(mode & 0o777, 0o600, "mode: {mode:o}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_profile_refuses_a_final_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let target = tmp.path().join("unrelated.txt");
+        let profile = tmp.path().join("vpngate-jp-1.2.3.4.ovpn");
+        fs::write(&target, "do not change").expect("write target");
+        symlink(&target, &profile).expect("create symlink");
+
+        assert!(write_private_profile(&profile, "replacement").is_err());
+        assert_eq!(
+            fs::read_to_string(&target).expect("read target"),
+            "do not change"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_profile_refuses_a_symlinked_parent() {
+        use std::os::unix::fs::symlink;
+
+        let tmp = TempDir::new().expect("tempdir");
+        let outside = tmp.path().join("outside");
+        fs::create_dir(&outside).expect("create outside");
+        let target = outside.join("unrelated.txt");
+        fs::write(&target, "do not change").expect("write target");
+        let link = tmp.path().join("cache-link");
+        symlink(&outside, &link).expect("create parent symlink");
+        let profile = link.join("vpngate-jp-1.2.3.4.ovpn");
+
+        assert!(write_private_profile(&profile, "replacement").is_err());
+        assert_eq!(
+            fs::read_to_string(&target).expect("read target"),
+            "do not change"
+        );
     }
 }

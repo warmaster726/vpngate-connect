@@ -1,5 +1,6 @@
 use std::env;
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -58,23 +59,56 @@ pub fn resolve_user_home() -> PathBuf {
 }
 
 /// Restores ownership of files written under `sudo` back to `SUDO_UID:SUDO_GID`.
+///
+/// Only root can perform this restoration. On Unix the safe filesystem layer uses directory
+/// handles and `fchownat(..., AT_SYMLINK_NOFOLLOW)` so neither a parent link nor the final link
+/// is followed.
 pub fn fix_owner(path: &Path) {
     #[cfg(unix)]
     {
+        // SAFETY: `geteuid` has no arguments or memory-safety preconditions.
+        if unsafe { libc::geteuid() } != 0 {
+            return;
+        }
         if let (Ok(uid_s), Ok(gid_s)) = (env::var("SUDO_UID"), env::var("SUDO_GID"))
             && let (Ok(uid), Ok(gid)) = (uid_s.parse::<u32>(), gid_s.parse::<u32>())
-            && let Ok(c_path) = std::ffi::CString::new(path.as_os_str().as_encoded_bytes())
         {
-            // SAFETY: `c_path` is a valid NUL-terminated path buffer.
-            unsafe {
-                let _ = libc::chown(c_path.as_ptr(), uid, gid);
-            }
+            crate::safe_fs::chown(path, uid, gid);
         }
     }
     #[cfg(not(unix))]
     {
         let _ = path;
     }
+}
+
+/// Creates a missing application directory without traversing symlinks on Unix.
+pub fn ensure_dir(path: &Path) -> io::Result<()> {
+    crate::safe_fs::ensure_dir(path)
+}
+
+/// Writes a cache file without following a final symbolic link or a symlinked parent on Unix.
+///
+/// The opened file, rather than a later pathname lookup, receives the permission update. This
+/// matters for elevated workers: a pre-existing link must not redirect a profile or state write
+/// to an unrelated file. Windows uses conservative reparse-point checks before each operation.
+pub fn write_file_no_follow(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    crate::safe_fs::write_file(path, data, mode)
+}
+
+/// Appends to an application file without following links on Unix.
+pub fn append_file_no_follow(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    crate::safe_fs::append_file(path, data, mode)
+}
+
+/// Creates a new application file without following links on Unix.
+pub fn create_new_file_no_follow(path: &Path, data: &[u8], mode: u32) -> io::Result<()> {
+    crate::safe_fs::create_new_file(path, data, mode)
+}
+
+/// Reads an application file without following links on Unix.
+pub fn read_file_no_follow(path: &Path) -> io::Result<Vec<u8>> {
+    crate::safe_fs::read_file(path)
 }
 
 /// Canonical workspace/runtime file layout matching Python `v5.3`.
@@ -141,6 +175,11 @@ impl AppPaths {
                 .map(PathBuf::from)
                 .unwrap_or_else(|_| resolve_user_home().join("AppData").join("Local"))
                 .join("vpngate")
+        } else if cfg!(target_os = "macos") {
+            resolve_user_home()
+                .join("Library")
+                .join("Caches")
+                .join("vpngate")
         } else {
             resolve_user_home().join(".cache").join("vpngate")
         }
@@ -159,7 +198,7 @@ impl AppPaths {
     }
 
     pub fn ensure_dirs(&self) -> Result<()> {
-        fs::create_dir_all(&self.cache_dir)?;
+        ensure_dir(&self.cache_dir)?;
         fix_owner(&self.cache_dir);
         Ok(())
     }
@@ -167,17 +206,17 @@ impl AppPaths {
 
 pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        ensure_dir(parent)?;
         fix_owner(parent);
     }
     let tmp = path.with_extension(format!("json.tmp.{}", std::process::id()));
     let data = serde_json::to_string_pretty(value)?;
-    fs::write(&tmp, &data)?;
+    write_file_no_follow(&tmp, data.as_bytes(), 0o600)?;
 
     let mut replaced = false;
     let attempts = if cfg!(windows) { 12 } else { 1 };
     for attempt in 0..attempts {
-        if fs::rename(&tmp, path).is_ok() {
+        if crate::safe_fs::rename(&tmp, path).is_ok() {
             replaced = true;
             break;
         }
@@ -186,7 +225,7 @@ pub fn atomic_write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
         }
     }
     if !replaced {
-        let write_res = fs::write(path, &data);
+        let write_res = write_file_no_follow(path, data.as_bytes(), 0o600);
         let _ = fs::remove_file(&tmp);
         write_res?;
     }

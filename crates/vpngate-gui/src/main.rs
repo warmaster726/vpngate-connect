@@ -1,13 +1,14 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 #![forbid(unsafe_code)]
 
-#[cfg(target_os = "macos")]
-compile_error!(
-    "VPN Gate Connect desktop no longer supports macOS. Build vpngate-gui for Linux (x86_64/aarch64) or Windows (x86_64/aarch64); Apple devices are served by the web profile portal."
-);
+mod native;
 
-use std::collections::{HashSet, VecDeque};
-use std::fs::{self, File, OpenOptions};
+use native::{
+    AutoReconnect, ConnectOptions, CountryOptions, ListOptions, MirrorsOptions, Operation,
+    ProbeOptions, RefreshOptions, TunnelEngine, WatchdogMode, WatchdogOptions, WorkerRequest,
+};
+use std::collections::VecDeque;
+use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -16,8 +17,6 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-#[cfg(unix)]
-use std::os::unix::fs::OpenOptionsExt;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
@@ -27,9 +26,9 @@ use vpngate_core::{
     ActiveSessionState, AppPaths, CACHE_TTL_SECONDS, DesktopVersion, InteractiveInstanceError,
     PRODUCT_VERSION, ProtocolFilter, RemoteDesktopVersion, SortBy, UpdateCheckCache, VpnServer,
     acquire_interactive_instances, cpu_isa_label, default_repo_slug, detect_host_os_label,
-    filter_by_country, filter_by_protocol, installed_desktop_version, is_root_or_admin,
-    latest_release_url, load_cached_mirrors, load_update_cache, now_unix_secs, open_url_hidden,
-    read_json_opt, record_update_declined, refresh_update_cache, should_auto_prompt, sort_servers,
+    filter_by_country, installed_desktop_version, is_root_or_admin, latest_release_url,
+    load_cached_mirrors, load_update_cache, now_unix_secs, open_url_hidden, read_json_opt,
+    record_update_declined, refresh_update_cache, should_auto_prompt, sort_servers,
     summarize_countries, tunnel_aid_dns_cli,
 };
 
@@ -49,15 +48,72 @@ const CONNECT_ATTEMPT_TIMEOUT_SECS: u64 = 22;
 static CANCEL_FILE_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 fn main() -> eframe::Result {
-    // Release builds already use the `windows` subsystem; this also covers debug builds and
-    // launchers (shortcuts, installers, IDEs) that start the GUI from an existing console, so
-    // no command-line window can ever sit behind or flash alongside the desktop app.
+    // Apply the same host policy to the GUI and its private worker entry points. Detach
+    // first on Windows so even an unsupported-host diagnostic cannot allocate a console.
     vpngate_core::detach_console_window();
     if let Err(error) = vpngate_core::assert_supported_native_host() {
         eprintln!("vpngate-gui: {error}");
         std::process::exit(2);
     }
 
+    let native_worker_request = match native_worker_request_path() {
+        Ok(path) => path,
+        Err(error) => {
+            eprintln!("vpngate-gui: {error}");
+            std::process::exit(2);
+        }
+    };
+    if native_worker_request.is_none()
+        && let Some(mode) = vpngate_core::native::internal_mode_from_env()
+    {
+        vpngate_core::detach_console_window();
+        let code = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(vpngate_core::native::run_internal_mode(mode)),
+            Err(error) => {
+                eprintln!("Could not start native helper runtime: {error}");
+                1
+            }
+        };
+        std::process::exit(code);
+    }
+
+    // Private native worker mode is intentionally separate from the GUI and has no
+    // subcommand parser. The request is a typed value, not a sequence of CLI arguments.
+    if let Some(request_path) = native_worker_request {
+        vpngate_core::detach_console_window();
+        if !vpngate_core::is_root_or_admin() {
+            eprintln!(
+                "vpngate-gui: the native worker request mode requires administrator privileges"
+            );
+            std::process::exit(2);
+        }
+        let request = match native::read_request(&request_path) {
+            Ok(request) => request,
+            Err(error) => {
+                eprintln!("Could not read native worker request: {error}");
+                std::process::exit(2);
+            }
+        };
+        let code = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(native::execute(&request)),
+            Err(error) => {
+                eprintln!("Could not start native worker runtime: {error}");
+                1
+            }
+        };
+        let _ = fs::remove_file(&request_path);
+        std::process::exit(code);
+    }
+
+    // Release builds already use the `windows` subsystem; this also covers debug builds and
+    // launchers (shortcuts, installers, IDEs) that start the GUI from an existing console, so
+    // no command-line window can ever sit behind or flash alongside the desktop app.
     let paths = AppPaths::resolve();
     let default_cache_dir = AppPaths::default_cache_dir();
     let instance_guards = match acquire_interactive_instances(&paths, &default_cache_dir) {
@@ -191,6 +247,7 @@ enum ToolAction {
     Status,
     Doctor,
     Probe,
+    AppleProfile,
     Disconnect,
     Watchdog(&'static str),
     Help,
@@ -256,8 +313,8 @@ impl OperationProgress {
 
 struct GuiApp {
     paths: AppPaths,
-    cli_binary: Option<PathBuf>,
-    cli_notice: Option<String>,
+    worker_binary: Option<PathBuf>,
+    worker_notice: Option<String>,
     page: Page,
     theme: egui::ThemePreference,
     session: Option<ActiveSessionState>,
@@ -310,11 +367,11 @@ impl GuiApp {
         install_platform_font(&cc.egui_ctx);
 
         let paths = AppPaths::resolve();
-        let (cli_binary, cli_notice) = resolve_cli_binary();
+        let (worker_binary, worker_notice) = resolve_native_worker();
         let mut app = Self {
             paths,
-            cli_binary,
-            cli_notice,
+            worker_binary,
+            worker_notice,
             page: Page::Connect,
             theme: egui::ThemePreference::System,
             session: None,
@@ -387,29 +444,53 @@ impl GuiApp {
     }
 
     fn action_service_notice(&self) -> &str {
-        self.cli_notice.as_deref().unwrap_or(
-            "The VPN Gate Connect command-line action service was not found. Install it beside this app or make it available in PATH.",
+        self.worker_notice.as_deref().unwrap_or(
+            "The native worker could not be started. Reinstall VPN Gate Connect and try again.",
         )
     }
 
     fn available_countries(&self) -> Vec<(String, String)> {
-        summarize_countries(&self.cached_servers)
+        let capabilities = vpngate_core::current_capabilities();
+        let supported = vpngate_core::supported_candidates(
+            &self.cached_servers,
+            ProtocolFilter::Auto,
+            capabilities,
+        );
+        summarize_countries(&supported)
             .into_iter()
             .map(|country| (country.country_short, country.country_long))
             .collect()
     }
 
     fn parsed_protocol(value: &str) -> ProtocolFilter {
-        ProtocolFilter::from_cli_str(value).unwrap_or(ProtocolFilter::Auto)
+        match value.trim().to_ascii_lowercase().as_str() {
+            "l2tp" | "l2tp-ipsec" => ProtocolFilter::Only(vpngate_core::VpnProtocol::L2tpIpsec),
+            "openvpn-udp" | "ovpn-udp" | "udp" => {
+                ProtocolFilter::Only(vpngate_core::VpnProtocol::OpenVpnUdp)
+            }
+            "openvpn-tcp" | "ovpn-tcp" | "tcp" => {
+                ProtocolFilter::Only(vpngate_core::VpnProtocol::OpenVpnTcp)
+            }
+            "openvpn" | "ovpn" => ProtocolFilter::OpenVpnAny,
+            _ => ProtocolFilter::Auto,
+        }
     }
 
     fn parsed_sort(value: &str) -> SortBy {
-        SortBy::from_cli_str(value).unwrap_or(SortBy::Score)
+        match value.trim().to_ascii_lowercase().as_str() {
+            "speed" | "mbps" => SortBy::Speed,
+            "ping" | "latency" => SortBy::Ping,
+            "recommended" | "rec" => SortBy::Recommended,
+            _ => SortBy::Score,
+        }
     }
 
     fn matched_relays(&self) -> Vec<(usize, VpnServer)> {
-        let protocol = Self::parsed_protocol(&self.relay_protocol);
-        let available = filter_by_protocol(&self.cached_servers, protocol);
+        let requested = Self::parsed_protocol(&self.relay_protocol);
+        let capabilities = vpngate_core::current_capabilities();
+        let protocol = vpngate_core::effective_protocol_filter(requested, capabilities);
+        let available =
+            vpngate_core::supported_candidates(&self.cached_servers, requested, capabilities);
         let query = self.relay_country_filter.trim();
         let mut relays = filter_by_country(&available, (!query.is_empty()).then_some(query));
         sort_servers(&mut relays, Self::parsed_sort(&self.relay_sort), protocol);
@@ -429,67 +510,68 @@ impl GuiApp {
             .find(|(_, server)| server.ip == selected)
     }
 
-    fn connect_args(&self) -> Vec<String> {
-        let mut args = vec![
-            "connect".to_string(),
-            "--country".to_string(),
-            self.connect_country.trim().to_string(),
-            "--proto".to_string(),
-            self.connect_protocol.clone(),
-            "--sort".to_string(),
-            self.connect_sort.clone(),
-            "--limit".to_string(),
-            self.connect_limit.to_string(),
-            "--timeout".to_string(),
-            CONNECT_ATTEMPT_TIMEOUT_SECS.to_string(),
-            "--engine".to_string(),
-            self.connect_engine.clone(),
-            "--dns".to_string(),
-            self.connect_dns.trim().to_string(),
-            "--start".to_string(),
-            self.connect_start_index.to_string(),
-        ];
-        // Never dial from a stale pool: refresh when the user asked for it or when the
-        // cached relay records are missing/empty/past the shared TTL. `start_connect`
-        // normally refreshes a stale pool in a separate first step (so the GUI can
-        // re-rank a selected relay against the fresh records); this keeps the invariant
-        // true for the direct path as well.
-        if connect_must_refresh_pool(
+    fn connect_operation(&self, from_selected_relay: bool) -> Operation {
+        let force_refresh = connect_must_refresh_pool(
             self.connect_force_refresh,
             self.cache_timestamp,
             self.cached_servers.len(),
             now_unix_secs(),
-        ) {
-            args.push("--refresh".to_string());
-        }
-        match self.connect_autoreconnect.as_str() {
-            "on" => args.push("--autoreconnect".to_string()),
-            "off" => args.push("--no-autoreconnect".to_string()),
-            _ => {}
-        }
-        append_mirror_args(&mut args, &self.connect_mirrors);
-        args
+        );
+        let engine = match self.connect_engine.as_str() {
+            "nm" => TunnelEngine::NetworkManager,
+            "daemon" => TunnelEngine::Daemon,
+            _ => TunnelEngine::Auto,
+        };
+        let auto_reconnect = match self.connect_autoreconnect.as_str() {
+            "on" => AutoReconnect::On,
+            "off" => AutoReconnect::Off,
+            _ => AutoReconnect::Default,
+        };
+        let preferred_relay_ip = from_selected_relay
+            .then(|| self.selected_relay_ip.as_deref())
+            .flatten()
+            .and_then(|ip| ip.parse().ok());
+        Operation::Connect(ConnectOptions {
+            country: self.connect_country.trim().to_string(),
+            protocol: Self::parsed_protocol(&self.connect_protocol),
+            sort: Self::parsed_sort(&self.connect_sort),
+            limit: self.connect_limit,
+            timeout_secs: CONNECT_ATTEMPT_TIMEOUT_SECS,
+            engine,
+            dns_servers: vpngate_core::parse_dns_list(self.connect_dns.trim()),
+            start_index: self.connect_start_index.max(1),
+            force_refresh,
+            auto_reconnect,
+            custom_mirrors: mirror_values(&self.connect_mirrors),
+            preferred_relay_ip,
+        })
     }
 
-    fn tool_list_args(&self) -> Vec<String> {
-        let mut args = vec![
-            "list".to_string(),
-            "--proto".to_string(),
-            self.tools_protocol.clone(),
-            "--sort".to_string(),
-            self.tools_sort.clone(),
-            "--limit".to_string(),
-            self.tools_limit.to_string(),
-        ];
-        if !self.tools_country.trim().is_empty() {
-            args.push("--country".to_string());
-            args.push(self.tools_country.trim().to_string());
-        }
-        if self.tools_force_refresh {
-            args.push("--refresh".to_string());
-        }
-        append_mirror_args(&mut args, &self.tools_mirrors);
-        args
+    fn tool_list_operation(&self) -> Operation {
+        Operation::List(ListOptions {
+            country: (!self.tools_country.trim().is_empty())
+                .then(|| self.tools_country.trim().to_string()),
+            protocol: Self::parsed_protocol(&self.tools_protocol),
+            sort: Self::parsed_sort(&self.tools_sort),
+            limit: self.tools_limit,
+            force_refresh: self.tools_force_refresh,
+            custom_mirrors: mirror_values(&self.tools_mirrors),
+        })
+    }
+
+    fn refresh_operation(&self, mirrors: &str) -> Operation {
+        Operation::Refresh(RefreshOptions {
+            custom_mirrors: mirror_values(mirrors),
+            force: true,
+        })
+    }
+
+    fn countries_operation(&self, protocol: &str, mirrors: &str) -> Operation {
+        Operation::Countries(CountryOptions {
+            protocol: Self::parsed_protocol(protocol),
+            force_refresh: true,
+            custom_mirrors: mirror_values(mirrors),
+        })
     }
 
     fn start_connect(&mut self, from_selected_relay: bool) {
@@ -501,53 +583,42 @@ impl GuiApp {
             self.status_message = "An operation is already running in this window.".to_string();
             return;
         }
-        // Decide from the on-disk pool, not the in-memory copy (which is only polled
-        // periodically): a pool another tool refreshed a moment ago must not be treated
-        // as stale here, and vice versa.
         self.reload_cache();
         if relay_pool_is_stale(
             self.cache_timestamp,
             self.cached_servers.len(),
             now_unix_secs(),
         ) {
-            // Update the stale relay records first, and dial only once the refreshed
-            // pool is on disk. The pending Connect is resumed by `pump_command_events`
-            // when the refresh worker finishes; if the refresh fails, Connect is not
-            // started against the stale records at all.
             self.pending_connect_after_refresh = Some(PendingConnect {
                 selected_relay_ip: from_selected_relay
                     .then(|| self.selected_relay_ip.clone())
                     .flatten(),
             });
-            let args = relay_pool_refresh_args(&self.connect_mirrors);
-            self.start_cli_command("Refresh relay pool", args, false, false);
+            let operation = self.refresh_operation(&self.connect_mirrors);
+            self.start_native_operation(operation, false);
             if self.worker.is_some() {
                 let message = "Relay pool is missing or stale — refreshing it before connecting…";
                 self.push_log(message.to_string());
                 self.status_message = message.to_string();
             } else {
-                // The refresh never started (e.g. no CLI service); do not leave a
-                // dangling pending Connect behind.
                 self.pending_connect_after_refresh = None;
             }
             return;
         }
-        self.start_connect_now();
+        self.start_connect_now(from_selected_relay);
     }
 
-    fn start_connect_now(&mut self) {
-        let args = self.connect_args();
-        self.start_cli_command("Connect", args, true, true);
+    fn start_connect_now(&mut self, from_selected_relay: bool) {
+        let operation = self.connect_operation(from_selected_relay);
+        self.start_native_operation(operation, true);
     }
 
     /// Continue a Connect that waited for the pre-connect pool refresh. Runs after
     /// `reload_cache`, so `cached_servers` is the refreshed pool.
     fn resume_pending_connect(&mut self, pending: PendingConnect) {
+        let from_selected_relay = pending.selected_relay_ip.is_some();
         let mut note: Option<String> = None;
         if let Some(selected_ip) = pending.selected_relay_ip {
-            // The start index was taken from the stale snapshot; recompute the relay's
-            // rank in the refreshed ordering instead of dialing whatever now sits at
-            // the old index.
             let protocol = Self::parsed_protocol(&self.connect_protocol);
             let sort = Self::parsed_sort(&self.connect_sort);
             match self.cached_servers.iter().find(|s| s.ip == selected_ip) {
@@ -561,13 +632,12 @@ impl GuiApp {
                     self.selected_relay_ip = None;
                     self.connect_start_index = 1;
                     note = Some(format!(
-                        "Selected relay {selected_ip} is no longer in the refreshed pool; \
-                         connecting from the start of the refreshed pool instead."
+                        "Selected relay {selected_ip} is no longer in the refreshed pool; connecting from the start of the refreshed pool instead."
                     ));
                 }
             }
         }
-        self.start_connect_now();
+        self.start_connect_now(from_selected_relay);
         if self.worker.is_some()
             && let Some(note) = note
         {
@@ -577,26 +647,24 @@ impl GuiApp {
     }
 
     fn fetch_connect_regions(&mut self) {
-        let args = connect_regions_fetch_args(&self.connect_protocol, &self.connect_mirrors);
-        self.start_cli_command("Fetch regions", args, false, false);
+        let operation = self.countries_operation(&self.connect_protocol, &self.connect_mirrors);
+        self.start_native_operation(operation, false);
     }
 
-    fn start_cli_command(
-        &mut self,
-        operation: &str,
-        args: Vec<String>,
-        cancellable: bool,
-        requires_privilege: bool,
-    ) {
+    fn start_native_operation(&mut self, operation: Operation, cancellable: bool) {
         if self.worker.is_some() {
             self.status_message = "An operation is already running in this window.".to_string();
             return;
         }
-        let Some(cli_binary) = self.cli_binary.clone() else {
+        let requires_privilege = match &operation {
+            Operation::Watchdog(_) => self.session.is_some() && operation.requires_privilege(),
+            _ => operation.requires_privilege(),
+        };
+        let Some(worker_binary) = self.worker_binary.clone() else {
             self.status_message = self.action_service_notice().to_string();
             return;
         };
-        if let Err(error) = fs::create_dir_all(&self.paths.cache_dir) {
+        if let Err(error) = vpngate_core::cache::ensure_dir(&self.paths.cache_dir) {
             self.status_message =
                 format!("Could not prepare the VPN Gate cache directory: {error}");
             return;
@@ -608,29 +676,23 @@ impl GuiApp {
             let _ = fs::remove_file(path);
         }
         let progress_file = create_work_progress_file(&paths);
+        let label = operation.label().to_string();
         self.command_log.clear();
-        self.operation_progress = Some(OperationProgress::new(operation));
-        self.push_log(format!("Starting {operation}…"));
+        self.operation_progress = Some(OperationProgress::new(&label));
+        self.push_log(format!("Starting {label}…"));
         self.status_message.clear();
 
+        let request = WorkerRequest::new(paths.cache_dir.clone(), operation)
+            .with_io(cancel_file.clone(), progress_file.clone());
         let (sender, receiver) = mpsc::channel();
-        let worker_operation = operation.to_string();
         let worker_cancel_file = cancel_file.clone();
         let worker_progress_file = progress_file.clone();
         thread::spawn(move || {
-            run_cli_command(
-                cli_binary,
-                args,
-                paths,
-                cancel_file,
-                worker_progress_file,
-                requires_privilege,
-                sender,
-            );
+            run_native_worker(worker_binary, request, paths, requires_privilege, sender);
         });
         self.worker = Some(CommandWorker {
             receiver,
-            operation: worker_operation,
+            operation: label,
             started_at: Instant::now(),
             cancellable,
             cancel_requested: false,
@@ -690,11 +752,7 @@ impl GuiApp {
             self.status_message = "The connect cancellation channel is unavailable.".to_string();
             return;
         };
-        let mut options = OpenOptions::new();
-        options.write(true).create_new(true);
-        #[cfg(unix)]
-        options.mode(0o600);
-        match options.open(path) {
+        match vpngate_core::cache::create_new_file_no_follow(path, b"", 0o600) {
             Ok(_) => {
                 if let Some(worker) = &mut self.worker {
                     worker.cancel_requested = true;
@@ -717,86 +775,48 @@ impl GuiApp {
     }
 
     fn execute_tool_action(&mut self, action: ToolAction) {
-        match action {
-            ToolAction::Countries => {
-                let mut args = vec![
-                    "countries".to_string(),
-                    "--proto".to_string(),
-                    self.tools_protocol.clone(),
-                ];
-                if self.tools_force_refresh {
-                    args.push("--refresh".to_string());
-                }
-                append_mirror_args(&mut args, &self.tools_mirrors);
-                self.start_cli_command("List countries", args, false, false);
-            }
-            ToolAction::List => {
-                let args = self.tool_list_args();
-                self.start_cli_command("List relays", args, false, false);
-            }
-            ToolAction::Mirrors => {
-                let mut args = vec!["mirrors".to_string()];
-                append_mirror_args(&mut args, &self.tools_mirrors);
-                self.start_cli_command("Discover mirrors", args, false, false);
-            }
-            ToolAction::Refresh => {
-                let mut args = vec!["refresh".to_string()];
-                append_mirror_args(&mut args, &self.tools_mirrors);
-                self.start_cli_command("Refresh relay pool", args, false, false);
-            }
-            ToolAction::ResetCooldowns => {
-                self.start_cli_command(
-                    "Reset relay cooldowns",
-                    vec!["cooldowns".to_string(), "reset".to_string()],
-                    false,
-                    false,
-                );
-            }
-            ToolAction::Status => {
-                self.start_cli_command(
-                    "Connection status",
-                    vec!["status".to_string()],
-                    false,
-                    false,
-                );
-            }
-            ToolAction::Doctor => {
-                self.start_cli_command(
-                    "System diagnostics",
-                    vec!["doctor".to_string()],
-                    false,
-                    false,
-                );
-            }
+        let operation = match action {
+            ToolAction::Countries => Operation::Countries(CountryOptions {
+                protocol: Self::parsed_protocol(&self.tools_protocol),
+                force_refresh: self.tools_force_refresh,
+                custom_mirrors: mirror_values(&self.tools_mirrors),
+            }),
+            ToolAction::List => self.tool_list_operation(),
+            ToolAction::Mirrors => Operation::Mirrors(MirrorsOptions {
+                custom_mirrors: mirror_values(&self.tools_mirrors),
+            }),
+            ToolAction::Refresh => self.refresh_operation(&self.tools_mirrors),
+            ToolAction::ResetCooldowns => Operation::ResetCooldowns,
+            ToolAction::Status => Operation::Status,
+            ToolAction::Doctor => Operation::Diagnostics,
             ToolAction::Probe => {
-                if self.probe_ip.trim().is_empty() {
-                    self.status_message = "Enter an IPv4 address to probe.".to_string();
+                let Ok(ip) = self.probe_ip.trim().parse() else {
+                    self.status_message = "Enter a valid IPv4 address to probe.".to_string();
                     return;
-                }
-                self.start_cli_command(
-                    "Probe relay",
-                    vec!["probe".to_string(), self.probe_ip.trim().to_string()],
-                    false,
-                    false,
-                );
+                };
+                Operation::Probe(ProbeOptions { ip })
             }
-            ToolAction::Disconnect => {
-                self.start_cli_command("Disconnect", vec!["disconnect".to_string()], false, true);
+            ToolAction::AppleProfile => {
+                let Ok(ip) = self.probe_ip.trim().parse() else {
+                    self.status_message =
+                        "Enter a relay IPv4 address for the Apple profile.".to_string();
+                    return;
+                };
+                Operation::AppleProfile(ProbeOptions { ip })
             }
+            ToolAction::Disconnect => Operation::Disconnect,
             ToolAction::Watchdog(mode) => {
-                let needs_privilege =
-                    self.session.is_some() && matches!(mode, "on" | "off" | "toggle");
-                self.start_cli_command(
-                    &format!("Watchdog {mode}"),
-                    vec!["watchdog".to_string(), mode.to_string()],
-                    false,
-                    needs_privilege,
-                );
+                let mode = match mode {
+                    "on" => WatchdogMode::On,
+                    "off" => WatchdogMode::Off,
+                    "toggle" => WatchdogMode::Toggle,
+                    _ => WatchdogMode::Status,
+                };
+                Operation::Watchdog(WatchdogOptions { mode })
             }
-            ToolAction::Help => {
-                self.start_cli_command("Help and usage", vec!["--help".to_string()], false, false);
-            }
-        }
+            ToolAction::Help => Operation::Help,
+        };
+        self.start_native_operation(operation, false);
     }
 
     fn request_update(&mut self, kind: UpdateKind) {
@@ -816,7 +836,7 @@ impl GuiApp {
             .show(ctx, |ui| {
                 if let Some(remote) = &self.update_offer {
                     ui.label(format!(
-                        "Installed v{PRODUCT_VERSION} · latest v{}. Download the newer installer manually from GitHub Actions.",
+                        "Installed v{PRODUCT_VERSION} · latest v{}. Download the newer installer manually from GitHub Releases.",
                         remote.raw
                     ));
                     ui.label(
@@ -837,7 +857,7 @@ impl GuiApp {
                 );
                 ui.label(
                     RichText::new(
-                        "Release assets are unsigned; download installers only from the official repository.",
+                        "Download installers only from the official repository; see the README for platform signing and notarization status.",
                     )
                     .weak()
                     .small(),
@@ -1154,7 +1174,7 @@ impl GuiApp {
             if !self.status_message.is_empty() {
                 ui.label(RichText::new(&self.status_message).weak());
             }
-            egui::CollapsingHeader::new("Raw command output")
+            egui::CollapsingHeader::new("Native operation output")
                 .default_open(false)
                 .show(ui, |ui| {
                     egui::ScrollArea::vertical()
@@ -1352,7 +1372,7 @@ impl GuiApp {
             );
         }
 
-        if self.cli_binary.is_none() {
+        if self.worker_binary.is_none() {
             ui.colored_label(
                 Color32::from_rgb(190, 125, 30),
                 self.action_service_notice(),
@@ -1751,20 +1771,16 @@ impl GuiApp {
             self.reload_cache();
         }
         if run_list {
-            let mut args = vec![
-                "list".to_string(),
-                "--proto".to_string(),
-                self.relay_protocol.clone(),
-                "--sort".to_string(),
-                self.relay_sort.clone(),
-                "--limit".to_string(),
-                "0".to_string(),
-            ];
-            if !self.relay_country_filter.trim().is_empty() {
-                args.push("--country".to_string());
-                args.push(self.relay_country_filter.trim().to_string());
-            }
-            self.start_cli_command("List relays", args, false, false);
+            let operation = Operation::List(ListOptions {
+                country: (!self.relay_country_filter.trim().is_empty())
+                    .then(|| self.relay_country_filter.trim().to_string()),
+                protocol: Self::parsed_protocol(&self.relay_protocol),
+                sort: Self::parsed_sort(&self.relay_sort),
+                limit: 0,
+                force_refresh: false,
+                custom_mirrors: Vec::new(),
+            });
+            self.start_native_operation(operation, false);
         }
 
         let relays = self.matched_relays();
@@ -1937,7 +1953,7 @@ impl GuiApp {
                                 .desired_width(240.0)
                                 .hint_text("separate URLs with semicolons"),
                         );
-                        ui.label("Probe IPv4");
+                        ui.label("Relay IPv4");
                         ui.add(
                             egui::TextEdit::singleline(&mut self.probe_ip)
                                 .desired_width(150.0)
@@ -1947,7 +1963,7 @@ impl GuiApp {
                     });
                 ui.checkbox(
                     &mut self.tools_force_refresh,
-                    "Force live server-pool refresh for countries/list (-r)",
+                    "Force live server-pool refresh for countries/list",
                 );
             });
 
@@ -1981,6 +1997,10 @@ impl GuiApp {
                 if ui.button("Check relay address").clicked() {
                     action = Some(ToolAction::Probe);
                 }
+                #[cfg(target_os = "macos")]
+                if ui.button("Create Apple L2TP profile").clicked() {
+                    action = Some(ToolAction::AppleProfile);
+                }
                 if ui.button("Disconnect").clicked() {
                     action = Some(ToolAction::Disconnect);
                 }
@@ -2012,7 +2032,7 @@ impl GuiApp {
         if let Some(action) = action {
             self.execute_tool_action(action);
         }
-        if self.cli_binary.is_none() {
+        if self.worker_binary.is_none() {
             ui.colored_label(
                 Color32::from_rgb(190, 125, 30),
                 self.action_service_notice(),
@@ -2044,9 +2064,9 @@ impl GuiApp {
                     );
                     detail_row(
                         ui,
-                        "Action service",
+                        "Native worker",
                         &self
-                            .cli_binary
+                            .worker_binary
                             .as_ref()
                             .map(|path| path.display().to_string())
                             .unwrap_or_else(|| "Unavailable".to_string()),
@@ -2256,9 +2276,11 @@ fn selected_relay_start_index(
     protocol: ProtocolFilter,
     sort: SortBy,
 ) -> Option<usize> {
-    let available = filter_by_protocol(servers, protocol);
+    let capabilities = vpngate_core::current_capabilities();
+    let effective = vpngate_core::effective_protocol_filter(protocol, capabilities);
+    let available = vpngate_core::supported_candidates(servers, protocol, capabilities);
     let mut candidates = filter_by_country(&available, Some(&selected.country_short));
-    sort_servers(&mut candidates, sort, protocol);
+    sort_servers(&mut candidates, sort, effective);
     candidates
         .iter()
         .position(|candidate| candidate.ip == selected.ip)
@@ -2274,20 +2296,22 @@ fn contains_ascii_case_insensitive(haystack: &str, needle: &str) -> bool {
             .any(|candidate| candidate.eq_ignore_ascii_case(needle))
 }
 
-fn protocol_labels(server: &VpnServer) -> &'static str {
-    match (
-        server.l2tp,
-        server.supports_openvpn_udp(),
-        server.supports_openvpn_tcp(),
-    ) {
-        (false, false, false) => "—",
-        (true, false, false) => "L2TP/IPsec",
-        (false, true, false) => "OVPN UDP",
-        (false, false, true) => "OVPN TCP",
-        (true, true, false) => "L2TP/IPsec · OVPN UDP",
-        (true, false, true) => "L2TP/IPsec · OVPN TCP",
-        (false, true, true) => "OVPN UDP · OVPN TCP",
-        (true, true, true) => "L2TP/IPsec · OVPN UDP · OVPN TCP",
+fn protocol_labels(server: &VpnServer) -> String {
+    let capabilities = vpngate_core::current_capabilities();
+    let mut labels = Vec::new();
+    if server.l2tp && capabilities.automated_l2tp {
+        labels.push("L2TP/IPsec");
+    }
+    if server.supports_openvpn_udp() && capabilities.automated_openvpn {
+        labels.push("OVPN UDP");
+    }
+    if server.supports_openvpn_tcp() && capabilities.automated_openvpn {
+        labels.push("OVPN TCP");
+    }
+    if labels.is_empty() {
+        "—".to_string()
+    } else {
+        labels.join(" · ")
     }
 }
 
@@ -2475,32 +2499,13 @@ fn connect_must_refresh_pool(
     force_refresh || relay_pool_is_stale(cache_timestamp, cached_servers, now)
 }
 
-fn relay_pool_refresh_args(mirrors: &str) -> Vec<String> {
-    let mut args = vec!["refresh".to_string()];
-    append_mirror_args(&mut args, mirrors);
-    args
-}
-
-fn connect_regions_fetch_args(protocol: &str, mirrors: &str) -> Vec<String> {
-    let mut args = vec![
-        "countries".to_string(),
-        "--proto".to_string(),
-        protocol.to_string(),
-        "--refresh".to_string(),
-    ];
-    append_mirror_args(&mut args, mirrors);
-    args
-}
-
-fn append_mirror_args(args: &mut Vec<String>, value: &str) {
-    for mirror in value
+fn mirror_values(value: &str) -> Vec<String> {
+    value
         .split([';', '\n'])
         .map(str::trim)
         .filter(|mirror| !mirror.is_empty())
-    {
-        args.push("--mirror".to_string());
-        args.push(mirror.to_string());
-    }
+        .map(ToString::to_string)
+        .collect()
 }
 
 fn should_prompt_for_update(
@@ -2524,55 +2529,52 @@ fn action_result_message(operation: &str, code: i32) -> String {
     match code {
         0 => format!("{operation} completed."),
         2 => format!(
-            "{operation} was rejected. Expand Raw command output to see the command-line reason."
+            "{operation} was rejected. Expand the activity log to see the native operation diagnostic."
         ),
         75 => format!(
             "{operation} did not start because another VPN Gate Connect frontend is already running. Close it and retry."
         ),
         _ => format!(
-            "{operation} did not complete (status {code}). Expand Raw command output for more information."
+            "{operation} did not complete (status {code}). Expand the activity log for more information."
         ),
     }
 }
 
-fn resolve_cli_binary() -> (Option<PathBuf>, Option<String>) {
-    let mut candidates = Vec::new();
-    let executable = std::env::current_exe().ok();
-    if let Some(executable) = executable.as_ref() {
-        let binary_name = if cfg!(windows) {
-            "vpngate.exe"
-        } else {
-            "vpngate"
-        };
-        let mut ancestor = executable.parent();
-        while let Some(directory) = ancestor {
-            candidates.push(directory.join(binary_name));
-            for profile in ["debug", "release"] {
-                candidates.push(directory.join("target").join(profile).join(binary_name));
-            }
-            ancestor = directory.parent();
-        }
+fn resolve_native_worker() -> (Option<PathBuf>, Option<String>) {
+    match std::env::current_exe() {
+        Ok(path) if path.is_file() => (Some(path), None),
+        Ok(_) => (
+            None,
+            Some(
+                "The native worker executable is not available. Reinstall VPN Gate Connect."
+                    .to_string(),
+            ),
+        ),
+        Err(error) => (
+            None,
+            Some(format!(
+                "Could not locate the native worker executable: {error}"
+            )),
+        ),
     }
-    if let Some(path) = vpngate_core::which_bin(if cfg!(windows) {
-        "vpngate.exe"
-    } else {
-        "vpngate"
-    }) {
-        candidates.push(path);
-    }
-    #[cfg(target_os = "linux")]
-    candidates.push(PathBuf::from("/usr/local/bin/vpngate"));
+}
 
-    let mut seen = HashSet::new();
-    for path in candidates {
-        if path.is_file() && seen.insert(path.clone()) {
-            return (Some(path), None);
+/// Returns the private native-worker request path from the internal argument form.
+/// Environment-based activation is deliberately not accepted: inherited launcher variables
+/// must never turn an ordinary GUI launch into a privileged worker.
+fn native_worker_request_path() -> Result<Option<PathBuf>, String> {
+    let mut args = std::env::args_os();
+    let _ = args.next();
+    if args.next().as_deref() == Some(std::ffi::OsStr::new("--native-worker")) {
+        let path = args
+            .next()
+            .ok_or_else(|| "--native-worker requires a request path".to_string())?;
+        if args.next().is_some() {
+            return Err("--native-worker does not accept additional arguments".to_string());
         }
+        return Ok(Some(PathBuf::from(path)));
     }
-    (
-        None,
-        Some("The VPN Gate Connect CLI action service was not found. Install it beside this app or make it available in PATH.".to_string()),
-    )
+    Ok(None)
 }
 
 fn create_work_progress_file(paths: &AppPaths) -> Option<PathBuf> {
@@ -2585,11 +2587,7 @@ fn create_work_progress_file(paths: &AppPaths) -> Option<PathBuf> {
         "gui-progress-{}-{timestamp}-{sequence}.log",
         std::process::id()
     ));
-    let mut options = OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    options.mode(0o600);
-    options.open(&path).ok()?;
+    vpngate_core::cache::create_new_file_no_follow(&path, b"", 0o600).ok()?;
     Some(path)
 }
 
@@ -2658,72 +2656,136 @@ fn unique_cancel_file_path(paths: &AppPaths) -> PathBuf {
     ))
 }
 
-fn build_cli_command(
-    cli_binary: &Path,
-    args: &[String],
-    paths: &AppPaths,
-    cancel_file: Option<&Path>,
-    progress_file: Option<&Path>,
+fn build_native_worker_command(
+    worker_binary: &Path,
+    request_path: &Path,
     requires_privilege: bool,
 ) -> Command {
-    let mut cli_args = vec![
-        // `--headless` keeps the helper from opening (or claiming) a console window; the GUI
-        // already receives progress through `--progress-file` and the piped stdout/stderr.
-        "--headless".to_string(),
-        "--cache-dir".to_string(),
-        paths.cache_dir.display().to_string(),
-    ];
-    if let Some(path) = cancel_file {
-        cli_args.push("--cancel-file".to_string());
-        cli_args.push(path.display().to_string());
-    }
-    if let Some(path) = progress_file {
-        cli_args.push("--progress-file".to_string());
-        cli_args.push(path.display().to_string());
-    }
-    cli_args.extend_from_slice(args);
-    #[cfg(target_os = "windows")]
-    let _ = requires_privilege;
-
     #[cfg(target_os = "linux")]
-    if requires_privilege
-        && !is_root_or_admin()
-        && let Some(pkexec) = vpngate_core::which_bin("pkexec")
-    {
+    if requires_privilege && !is_root_or_admin() {
         let (uid, gid, user) = unix_identity();
-        let mut command = Command::new(pkexec);
-        command
-            .arg("/usr/bin/env")
-            .arg(format!("SUDO_UID={uid}"))
-            .arg(format!("SUDO_GID={gid}"))
-            .arg(format!("SUDO_USER={user}"))
-            .arg(cli_binary)
-            .args(&cli_args);
+        if let Some(pkexec) = vpngate_core::which_bin("pkexec") {
+            let mut command = Command::new(pkexec);
+            command
+                .arg("/usr/bin/env")
+                .arg(format!("SUDO_UID={uid}"))
+                .arg(format!("SUDO_GID={gid}"))
+                .arg(format!("SUDO_USER={user}"))
+                .arg(worker_binary)
+                .arg("--native-worker")
+                .arg(request_path);
+            return command;
+        }
+        if let Some(sudo) = vpngate_core::which_bin("sudo") {
+            let mut command = Command::new(sudo);
+            command
+                .arg("--")
+                .arg(worker_binary)
+                .arg("--native-worker")
+                .arg(request_path);
+            return command;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    if requires_privilege && !is_root_or_admin() {
+        let (uid, gid, user) = unix_identity();
+        let identity_env = format!(
+            "/usr/bin/env SUDO_UID={} SUDO_GID={} SUDO_USER={}",
+            macos_shell_quote(&uid),
+            macos_shell_quote(&gid),
+            macos_shell_quote(&user)
+        );
+        let shell_command = format!(
+            "{identity_env} {} --native-worker {}",
+            macos_shell_quote(&worker_binary.to_string_lossy()),
+            macos_shell_quote(&request_path.to_string_lossy())
+        );
+        let script = format!(
+            "do shell script \"{}\" with administrator privileges",
+            applescript_escape(&shell_command)
+        );
+        let mut command = Command::new("osascript");
+        command.args(["-e", &script]);
         return command;
     }
 
-    let mut command = Command::new(cli_binary);
-    command.args(&cli_args);
+    #[cfg(windows)]
+    if requires_privilege && !is_root_or_admin() {
+        let script = format!(
+            "$process = Start-Process -FilePath {} -Verb RunAs -ArgumentList @('--native-worker', {}) -Wait -PassThru; exit $process.ExitCode",
+            powershell_quote(&worker_binary.to_string_lossy()),
+            powershell_quote(&request_path.to_string_lossy())
+        );
+        let mut command = Command::new("powershell");
+        command.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+        return command;
+    }
+
+    let mut command = Command::new(worker_binary);
+    command.arg("--native-worker").arg(request_path);
     command
 }
 
-fn run_cli_command(
-    cli_binary: PathBuf,
-    args: Vec<String>,
+#[cfg(target_os = "macos")]
+fn macos_shell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "'\"'\"'"))
+}
+
+#[cfg(target_os = "macos")]
+fn applescript_escape(value: &str) -> String {
+    value.replace('\\', "\\\\").replace('"', "\\\"")
+}
+
+#[cfg(windows)]
+fn powershell_quote(value: &str) -> String {
+    format!("'{}'", value.replace('\'', "''"))
+}
+
+fn run_native_worker(
+    worker_binary: PathBuf,
+    request: WorkerRequest,
     paths: AppPaths,
-    cancel_file: Option<PathBuf>,
-    progress_file: Option<PathBuf>,
     requires_privilege: bool,
     sender: Sender<CommandEvent>,
 ) {
-    let mut command = build_cli_command(
-        &cli_binary,
-        &args,
-        &paths,
-        cancel_file.as_deref(),
-        progress_file.as_deref(),
-        requires_privilege,
-    );
+    // Most operations need no child process at all. This is the normal native path for
+    // discovery, listing, status, diagnostics, and already-elevated tunnel operations.
+    if !requires_privilege || is_root_or_admin() {
+        let code = match tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+        {
+            Ok(runtime) => runtime.block_on(native::execute(&request)),
+            Err(error) => {
+                let _ = sender.send(CommandEvent::Failed(format!(
+                    "Could not start native worker runtime: {error}"
+                )));
+                return;
+            }
+        };
+        let _ = sender.send(CommandEvent::Finished(code));
+        return;
+    }
+
+    let timestamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let sequence = CANCEL_FILE_SEQUENCE.fetch_add(1, Ordering::Relaxed);
+    let request_path = paths.cache_dir.join(format!(
+        "native-request-{}-{timestamp}-{sequence}.json",
+        std::process::id()
+    ));
+    if let Err(error) = native::write_request(&request_path, &request) {
+        let _ = sender.send(CommandEvent::Failed(format!(
+            "Could not prepare the elevated native request: {error}"
+        )));
+        return;
+    }
+
+    let mut command = build_native_worker_command(&worker_binary, &request_path, true);
+    vpngate_core::native::scrub_command_env(&mut command);
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -2734,11 +2796,13 @@ fn run_cli_command(
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {
-            let _ = sender.send(CommandEvent::Failed(error.to_string()));
+            let _ = fs::remove_file(&request_path);
+            let _ = sender.send(CommandEvent::Failed(format!(
+                "Could not request OS elevation: {error}"
+            )));
             return;
         }
     };
-
     let stdout_thread = child
         .stdout
         .take()
@@ -2747,7 +2811,6 @@ fn run_cli_command(
         .stderr
         .take()
         .map(|stderr| spawn_pipe_reader(stderr, sender.clone(), true));
-
     let code = child
         .wait()
         .ok()
@@ -2759,6 +2822,7 @@ fn run_cli_command(
     if let Some(handle) = stderr_thread {
         let _ = handle.join();
     }
+    let _ = fs::remove_file(&request_path);
     let _ = sender.send(CommandEvent::Finished(code));
 }
 
@@ -2800,10 +2864,10 @@ where
     })
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn unix_identity() -> (String, String, String) {
-    // `id` only ever runs on the Linux target (this fn is cfg'd to it); Linux has no console
-    // windows, so no creation flags are involved here.
+    // Unix elevation helpers need the interactive identity so files written by the
+    // elevated worker remain owned by the desktop user.
     fn query(flag: &str) -> String {
         Command::new("id")
             .arg(flag)
@@ -2854,12 +2918,12 @@ fn strip_ansi(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::{
-        CONNECT_ATTEMPT_TIMEOUT_SECS, UpdateCheckMode, action_result_message, append_mirror_args,
-        connect_must_refresh_pool, connect_regions_fetch_args, country_picker_label,
-        country_selection_contains, country_selection_summary, format_age,
-        progress_update_from_output, protocol_labels, read_appended_progress_lines, relay_matches,
-        relay_pool_is_stale, relay_pool_refresh_args, selected_relay_start_index,
-        set_country_selection, should_prompt_for_update, strip_ansi, work_progress_is_stale,
+        CONNECT_ATTEMPT_TIMEOUT_SECS, UpdateCheckMode, action_result_message,
+        connect_must_refresh_pool, country_picker_label, country_selection_contains,
+        country_selection_summary, format_age, mirror_values, progress_update_from_output,
+        protocol_labels, read_appended_progress_lines, relay_matches, relay_pool_is_stale,
+        selected_relay_start_index, set_country_selection, should_prompt_for_update, strip_ansi,
+        work_progress_is_stale,
     };
     use std::fs::{self, OpenOptions};
     use std::io::Write;
@@ -2913,7 +2977,7 @@ mod tests {
     }
 
     #[test]
-    fn selected_relay_start_index_uses_the_cli_country_scoped_order() {
+    fn selected_relay_start_index_uses_the_country_scoped_order() {
         let servers = vec![
             relay("192.0.2.1", "KR", "Korea", 100),
             relay("192.0.2.2", "JP", "Japan", 80),
@@ -2945,11 +3009,13 @@ mod tests {
     }
 
     #[test]
-    fn protocol_labels_cover_available_kinds_without_allocating() {
-        assert_eq!(
-            protocol_labels(&server()),
+    fn protocol_labels_cover_available_kinds() {
+        let expected = if vpngate_core::current_capabilities().automated_l2tp {
             "L2TP/IPsec · OVPN UDP · OVPN TCP"
-        );
+        } else {
+            "OVPN UDP · OVPN TCP"
+        };
+        assert_eq!(protocol_labels(&server()), expected);
         let mut no_protocols = server();
         no_protocols.l2tp = false;
         no_protocols.openvpn = false;
@@ -3131,23 +3197,6 @@ mod tests {
     }
 
     #[test]
-    fn inline_region_fetch_forces_refresh_and_keeps_custom_mirrors() {
-        assert_eq!(
-            connect_regions_fetch_args("auto", "http://one/en/; http://two/en/"),
-            [
-                "countries",
-                "--proto",
-                "auto",
-                "--refresh",
-                "--mirror",
-                "http://one/en/",
-                "--mirror",
-                "http://two/en/",
-            ]
-        );
-    }
-
-    #[test]
     fn stale_relay_pool_is_missing_empty_or_past_the_shared_ttl() {
         let now = 1_700_000_000u64;
         assert!(relay_pool_is_stale(None, 0, now));
@@ -3181,43 +3230,21 @@ mod tests {
     }
 
     #[test]
-    fn pre_connect_pool_refresh_keeps_custom_mirrors() {
-        assert_eq!(
-            relay_pool_refresh_args("http://one/en/; http://two/en/"),
-            [
-                "refresh",
-                "--mirror",
-                "http://one/en/",
-                "--mirror",
-                "http://two/en/"
-            ]
-        );
-        assert_eq!(relay_pool_refresh_args(""), ["refresh"]);
-    }
-
-    #[test]
     fn action_failures_are_explained_without_cli_exit_code_jargon() {
         let message = action_result_message("List relays", 2);
         assert!(message.contains("List relays was rejected"));
-        assert!(message.contains("Raw command output"));
+        assert!(message.contains("activity log"));
         assert!(!message.contains("exit code 2"));
         assert!(action_result_message("Connect", 0).contains("Connect completed"));
     }
 
     #[test]
-    fn mirror_input_splits_repeated_values_without_empty_arguments() {
-        let mut args = vec!["connect".to_string()];
-        append_mirror_args(&mut args, "http://one/en/;\nhttp://two/en/;");
+    fn mirror_input_splits_values_without_command_arguments() {
         assert_eq!(
-            args,
-            [
-                "connect",
-                "--mirror",
-                "http://one/en/",
-                "--mirror",
-                "http://two/en/"
-            ]
+            mirror_values("http://one/en/;\nhttp://two/en/;"),
+            ["http://one/en/", "http://two/en/"]
         );
+        assert!(mirror_values("").is_empty());
     }
 
     #[test]

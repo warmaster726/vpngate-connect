@@ -4,7 +4,7 @@ members = ["."]
 
 [package]
 name = "vpngate-gui"
-version = "0.5.9"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MIT"
@@ -14,9 +14,14 @@ description = "Native eframe/egui desktop GUI for VPN Gate Connect"
 publish = false
 
 [dependencies]
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
 tokio = { version = "1.54", features = ["net", "rt", "time"] }
 vpngate-core = { path = "../vpngate-core" }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
 
 [lints.rust]
 unsafe_code = "forbid"

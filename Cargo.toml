@@ -12,7 +12,7 @@ exclude = ["web"]
 # Cargo crate SemVer (letter revisions like 0.4.0a live in assets/desktop-version.txt
 # and vpngate_core::PRODUCT_VERSION — Cargo itself cannot encode 0.4.0a).
 # Patch may exceed 9 (0.4.10, 0.4.15, …).
-version = "0.5.9"
+version = "0.6.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/warmaster726/vpngate-connect"
@@ -24,7 +24,7 @@ categories = ["command-line-utilities", "network-programming"]
 anyhow = "1.0"
 aes = "0.8"
 clap = { version = "4.5", features = ["derive"] }
-eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts", "wayland", "x11"] }
+eframe = { version = "0.37.0", default-features = false, features = ["accesskit", "default_fonts", "glow", "system_fonts"] }
 flate2 = "1.1"
 base64 = "0.22"
 cbc = { version = "0.1", features = ["alloc"] }

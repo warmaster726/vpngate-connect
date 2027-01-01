@@ -3,15 +3,12 @@
 //! Unlike operation-control leases, this lock is held only for the lifetime of the
 //! GUI process. Short-lived CLI command-service workers do not acquire it.
 
-#[cfg(unix)]
-use std::fs;
-use std::fs::{File, OpenOptions, TryLockError};
+use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::cache::AppPaths;
 
-#[cfg(unix)]
 const PRIVATE_FILE_MODE: u32 = 0o600;
 
 #[derive(Debug)]
@@ -70,22 +67,7 @@ pub fn acquire_interactive_instance(
         .map_err(|error| InteractiveInstanceError::Io(io::Error::other(error.to_string())))?;
 
     let path = lock_path(paths);
-    let mut options = OpenOptions::new();
-    options.read(true).write(true).create(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options
-            .mode(PRIVATE_FILE_MODE)
-            .custom_flags(libc::O_CLOEXEC);
-    }
-
-    let file = options.open(&path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&path, fs::Permissions::from_mode(PRIVATE_FILE_MODE));
-    }
+    let file = crate::safe_fs::open_file(&path, PRIVATE_FILE_MODE)?;
 
     match file.try_lock() {
         Ok(()) => {

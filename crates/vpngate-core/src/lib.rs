@@ -1,18 +1,13 @@
-//! `vpngate-core` — Shared Linux/Windows networking, anti-censorship discovery,
+//! `vpngate-core` — Shared cross-platform networking, anti-censorship discovery,
 //! SoftEther IKEv1 cryptographic pre-flight verification, desktop tunnel drivers,
-//! and `.ovpn` profile generation.
+//! and `.ovpn` / Apple profile generation.
 //!
-//! Desktop builds are **64-bit native** (`x86_64` or `aarch64`) on **Linux and Windows**.
-//! 32-bit hosts and macOS are not supported.
+//! Desktop builds are **64-bit native** (`x86_64` or `aarch64`) on Linux, Windows,
+//! and macOS. The macOS desktop release targets Apple Silicon (`aarch64`).
 
 #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
 compile_error!(
-    "VPN Gate Connect desktop supports 64-bit x86_64 and aarch64 only. Build with --target x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu or x86_64-pc-windows-msvc / aarch64-pc-windows-msvc."
-);
-
-#[cfg(target_os = "macos")]
-compile_error!(
-    "VPN Gate Connect desktop no longer supports macOS. Build the desktop app for Linux (x86_64/aarch64) or Windows (x86_64/aarch64); Apple devices are served by the web profile portal."
+    "VPN Gate Connect desktop supports 64-bit x86_64 and aarch64 only. Build with --target x86_64-unknown-linux-gnu / aarch64-unknown-linux-gnu, x86_64-pc-windows-msvc / aarch64-pc-windows-msvc, or aarch64-apple-darwin."
 );
 
 pub mod cache;
@@ -26,9 +21,12 @@ pub mod error;
 pub mod ikev1;
 pub mod ikev1_daemon;
 pub mod interactive_instance;
+pub mod native;
 pub mod parser;
+pub mod platform;
 pub mod profile;
 pub mod protocol;
+pub(crate) mod safe_fs;
 pub mod server;
 pub mod update;
 pub mod vpn_profiles;
@@ -73,7 +71,11 @@ pub use parser::{
     OfficialMirrorSite, normalize_mirror_base_url, parse_sdise_csv_into, parse_vpngate_csv_into,
     parse_vpngate_html_into, parse_vpngate_mirror_sites_html,
 };
-pub use profile::{OvpnPatchOptions, build_patched_ovpn};
+pub use platform::{
+    PlatformCapabilities, capabilities_for, current_capabilities, effective_protocol_filter,
+    supported_candidates,
+};
+pub use profile::{OvpnPatchOptions, build_apple_l2tp_mobileconfig, build_patched_ovpn};
 pub use protocol::{
     OpenVpnCompat, ProtocolFilter, SortBy, TargetPlatform, VpnProtocol, WindowsOvpnDriver,
 };

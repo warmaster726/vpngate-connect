@@ -106,6 +106,7 @@ impl SortBy {
 #[serde(rename_all = "lowercase")]
 pub enum TargetPlatform {
     Windows,
+    MacOs,
     Linux,
     Android,
     Ios,
@@ -115,6 +116,8 @@ impl TargetPlatform {
     pub const fn current() -> Self {
         if cfg!(target_os = "windows") {
             Self::Windows
+        } else if cfg!(target_os = "macos") {
+            Self::MacOs
         } else if cfg!(target_os = "android") {
             Self::Android
         } else if cfg!(target_os = "ios") {
@@ -127,6 +130,7 @@ impl TargetPlatform {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Windows => "windows",
+            Self::MacOs => "macos",
             Self::Linux => "linux",
             Self::Android => "android",
             Self::Ios => "ios",

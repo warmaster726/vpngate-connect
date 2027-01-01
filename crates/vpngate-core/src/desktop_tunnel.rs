@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::cache::{
     ActiveSessionState, AppPaths, Ikev1StateInfo, MONITOR_INTERVAL_SECONDS, PublicIpTrace,
-    atomic_write_json, fix_owner, get_public_ip_trace, get_servers_cached, load_cooldowns,
-    load_watchdog_pref, now_unix_secs, read_json_opt, save_cooldowns,
+    append_file_no_follow, atomic_write_json, ensure_dir, fix_owner, get_public_ip_trace,
+    get_servers_cached, load_cooldowns, load_watchdog_pref, now_unix_secs, read_json_opt,
+    save_cooldowns, write_file_no_follow,
 };
 use crate::cooldown::all_slots_penalised;
 use crate::discovery::ProgressEvent;
@@ -22,11 +23,12 @@ use crate::dns::{
 };
 use crate::ikev1::{probe_tcp, verify_l2tp_psk_vpn};
 use crate::ikev1_daemon::VPNGATE_XFRM_REQID;
+use crate::platform::{current_capabilities, effective_protocol_filter, supported_candidates};
 use crate::profile::{OvpnPatchOptions, build_patched_ovpn};
 use crate::protocol::{
     OpenVpnCompat, ProtocolFilter, SortBy, TargetPlatform, VpnProtocol, WindowsOvpnDriver,
 };
-use crate::server::{VpnServer, filter_by_country, filter_by_protocol, sort_servers};
+use crate::server::{VpnServer, filter_by_country, sort_servers};
 use crate::vpn_profiles::{
     find_vpn_profile_residue, purge_l2tp_scratch_files, purge_vpn_profile_files,
     write_private_profile,
@@ -126,6 +128,12 @@ mod win_ffi {
         ) -> *mut c_void;
         pub fn GetExitCodeProcess(process: *mut c_void, exit_code: *mut u32) -> i32;
         pub fn CloseHandle(object: *mut c_void) -> i32;
+        fn QueryFullProcessImageNameW(
+            process: *mut c_void,
+            flags: u32,
+            image_name: *mut u16,
+            size: *mut u32,
+        ) -> i32;
     }
 
     fn native_processor_architecture() -> u16 {
@@ -170,6 +178,33 @@ mod win_ffi {
 
     pub fn native_processor_is_arm64() -> bool {
         native_processor_architecture() == PROCESSOR_ARCHITECTURE_ARM64
+    }
+
+    /// Returns the executable image name for a PID, or `false` when Windows will not
+    /// disclose it. This is deliberately fail-closed for PID-file authorization.
+    pub fn process_image_contains(pid: u32, needle: &str) -> bool {
+        if needle.is_empty() {
+            return false;
+        }
+        // SAFETY: the handle is closed on every path and the output buffer remains alive
+        // for the duration of the call.
+        unsafe {
+            let process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+            if process.is_null() {
+                return false;
+            }
+            let mut buffer = [0u16; 1024];
+            let mut size = buffer.len() as u32;
+            let ok = QueryFullProcessImageNameW(process, 0, buffer.as_mut_ptr(), &mut size);
+            let _ = CloseHandle(process);
+            if ok == 0 {
+                return false;
+            }
+            let end = (size as usize).min(buffer.len());
+            String::from_utf16_lossy(&buffer[..end])
+                .to_ascii_lowercase()
+                .contains(&needle.to_ascii_lowercase())
+        }
     }
 
     pub fn is_current_process_elevated() -> bool {
@@ -235,6 +270,7 @@ pub fn detach_console_window() {
 fn quiet_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
+    crate::native::scrub_command_env(&mut cmd);
     #[cfg(windows)]
     {
         cmd.creation_flags(WIN_CREATE_NO_WINDOW);
@@ -247,6 +283,10 @@ fn quiet_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 fn quiet_detached_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     #[allow(unused_mut)]
     let mut cmd = Command::new(program);
+    // Internal modes and single-use worker requests must never leak into a detached
+    // helper. Callers which intentionally spawn a monitor or IKEv1 helper set its
+    // private variables again after this command is constructed.
+    crate::native::scrub_command_env(&mut cmd);
     #[cfg(windows)]
     {
         // `DETACHED_PROCESS` (0x8) gives the child no console at all, so Windows can never
@@ -257,7 +297,7 @@ fn quiet_detached_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
 }
 
 /// Hidden variant of `std::process::Command` used by the browser helper.
-#[cfg(any(target_os = "linux", target_os = "windows"))]
+#[cfg(any(target_os = "linux", target_os = "windows", target_os = "macos"))]
 fn quiet_open_cmd(program: impl AsRef<std::ffi::OsStr>) -> Command {
     let mut cmd = quiet_cmd(program);
     cmd.stdin(Stdio::null())
@@ -296,7 +336,11 @@ pub fn open_url_hidden(url: &str) -> bool {
         }
         false
     }
-    #[cfg(not(any(target_os = "windows", target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        quiet_open_cmd("open").arg(url).spawn().is_ok()
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
     {
         let _ = url;
         false
@@ -360,6 +404,16 @@ pub fn query_windows_natt_rule() -> Option<u32> {
 pub fn detect_host_os_label() -> String {
     if cfg!(target_os = "windows") {
         "Windows 11".to_string()
+    } else if cfg!(target_os = "macos") {
+        if host_matches_binary_isa() {
+            "macOS (Apple Silicon)".to_string()
+        } else if macos_has_arm64_cpu() {
+            "macOS (Apple Silicon hardware; native ARM64 process required)".to_string()
+        } else if cfg!(target_arch = "x86_64") {
+            "macOS (Intel; unsupported)".to_string()
+        } else {
+            "macOS (unsupported host architecture)".to_string()
+        }
     } else {
         if let Ok(os_rel) = fs::read_to_string("/etc/os-release") {
             for ln in os_rel.lines() {
@@ -377,6 +431,8 @@ pub fn detect_host_os_label() -> String {
 pub fn assert_supported_native_host() -> Result<(), String> {
     if host_matches_binary_isa() {
         Ok(())
+    } else if cfg!(target_os = "macos") {
+        Err("VPN Gate Connect macOS packages require a native Apple Silicon (ARM64) process; Intel Macs and ISA emulation are not supported.".to_string())
     } else {
         Err(format!(
             "VPN Gate Connect desktop requires a native 64-bit {} process (x86_64 or ARM64). 32-bit hardware and ISA emulation (Windows-on-ARM x64) are not supported.",
@@ -405,7 +461,23 @@ fn host_matches_binary_isa() -> bool {
             win_ffi::native_processor_is_arm64()
         }
     }
-    #[cfg(unix)]
+    #[cfg(target_os = "macos")]
+    {
+        #[cfg(target_arch = "x86_64")]
+        {
+            // macOS packages are Apple-Silicon-only. In particular, do not accept a
+            // native Intel x86_64 process merely because uname reports x86_64.
+            false
+        }
+        #[cfg(target_arch = "aarch64")]
+        {
+            // Both checks are required. `uname` describes the process, while
+            // `hw.optional.arm64` describes the hardware; a missing/failed sysctl must
+            // not be bypassed by a process-reported architecture string.
+            unix_uname_machine_is_aarch64() && macos_has_arm64_cpu()
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
     {
         #[cfg(target_arch = "x86_64")]
         {
@@ -454,6 +526,31 @@ pub fn machine_is_aarch64(machine: &str) -> bool {
     matches!(machine, "aarch64" | "arm64")
 }
 
+#[cfg(not(target_os = "macos"))]
+fn macos_has_arm64_cpu() -> bool {
+    false
+}
+
+#[cfg(target_os = "macos")]
+fn macos_has_arm64_cpu() -> bool {
+    let mut value: i32 = 0;
+    let mut size = std::mem::size_of::<i32>() as libc::size_t;
+    let Ok(name) = std::ffi::CString::new("hw.optional.arm64") else {
+        return false;
+    };
+    // SAFETY: `sysctlbyname` writes an i32 into `value` when this key exists.
+    let rc = unsafe {
+        libc::sysctlbyname(
+            name.as_ptr(),
+            (&raw mut value).cast::<libc::c_void>(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    rc == 0 && value == 1
+}
+
 pub fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
@@ -495,10 +592,66 @@ pub fn pid_matches_cmdline(pid: u32, needle: &str) -> bool {
         }
         false
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(target_os = "macos")]
+    {
+        let pid_text = pid.to_string();
+        let Ok(output) = quiet_cmd("ps")
+            .args(["-p", pid_text.as_str(), "-o", "command="])
+            .output()
+        else {
+            return false;
+        };
+        String::from_utf8_lossy(&output.stdout)
+            .to_ascii_lowercase()
+            .contains(&needle.to_ascii_lowercase())
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
     {
         let _ = needle;
         true
+    }
+}
+
+fn read_native_pid_record(path: &Path) -> Option<(u32, String)> {
+    let text = fs::read_to_string(path).ok()?;
+    let mut lines = text.lines();
+    let pid = lines.next()?.trim().parse::<u32>().ok()?;
+    let marker = lines.next().unwrap_or("").trim().to_string();
+    Some((pid, marker))
+}
+
+fn pid_matches_executable(pid: u32, needle: &str) -> bool {
+    if !is_pid_alive(pid) {
+        return false;
+    }
+    #[cfg(windows)]
+    {
+        win_ffi::process_image_contains(pid, needle)
+    }
+    #[cfg(not(windows))]
+    {
+        pid_matches_cmdline(pid, needle)
+    }
+}
+
+fn native_pid_matches(path: &Path, pid: u32, marker: &str, legacy_command_name: &str) -> bool {
+    if !is_pid_alive(pid) {
+        return false;
+    }
+    match read_native_pid_record(path) {
+        Some((recorded_pid, recorded_marker))
+            if recorded_pid == pid && recorded_marker == marker =>
+        {
+            // The new helpers deliberately have no legacy subcommand in argv. Check the
+            // executable as well as the marker so a stale PID file cannot authorize
+            // signaling an unrelated process after PID reuse on Unix.
+            pid_matches_executable(pid, "vpngate")
+        }
+        // One-line PID files belong to the legacy _monitor/_ikev1 helpers.
+        Some((_, recorded_marker)) if recorded_marker.is_empty() => {
+            pid_matches_cmdline(pid, legacy_command_name)
+        }
+        _ => false,
     }
 }
 
@@ -529,13 +682,17 @@ pub fn terminate_pid(pid: u32, force: bool) {
 }
 
 pub fn get_running_monitor_pid(paths: &AppPaths) -> u32 {
-    let Ok(txt) = fs::read_to_string(&paths.monitor_pid) else {
+    let Some((pid, _)) = read_native_pid_record(&paths.monitor_pid) else {
         return 0;
     };
-    let Ok(pid) = txt.trim().parse::<u32>() else {
-        return 0;
-    };
-    if pid != std::process::id() && pid_matches_cmdline(pid, "_monitor") {
+    if pid != std::process::id()
+        && native_pid_matches(
+            &paths.monitor_pid,
+            pid,
+            crate::native::NATIVE_MONITOR_MARKER,
+            "_monitor",
+        )
+    {
         pid
     } else {
         0
@@ -549,7 +706,7 @@ pub fn get_running_openvpn_pid(paths: &AppPaths) -> u32 {
     let Ok(pid) = txt.trim().parse::<u32>() else {
         return 0;
     };
-    if pid != 0 && pid != std::process::id() && pid_matches_cmdline(pid, "openvpn") {
+    if pid != 0 && pid != std::process::id() && pid_matches_executable(pid, "openvpn") {
         pid
     } else {
         0
@@ -599,6 +756,24 @@ pub fn get_default_gateway() -> GatewayInfo {
                     dev: dev.to_string(),
                 };
             }
+        }
+    } else if cfg!(target_os = "macos")
+        && let Ok(out) = quiet_cmd("route")
+            .args(["-n", "get", "default"])
+            .output()
+    {
+        let mut gw = String::new();
+        let mut dev = String::new();
+        for line in String::from_utf8_lossy(&out.stdout).lines() {
+            let line = line.trim();
+            if let Some(value) = line.strip_prefix("gateway:") {
+                gw = value.trim().to_string();
+            } else if let Some(value) = line.strip_prefix("interface:") {
+                dev = value.trim().to_string();
+            }
+        }
+        if !dev.is_empty() && !dev.starts_with("utun") && !dev.starts_with("ppp") {
+            return GatewayInfo { gw, dev };
         }
     } else if cfg!(target_os = "windows")
         && let Ok(out) = quiet_cmd("powershell")
@@ -655,11 +830,38 @@ pub fn get_ppp_interfaces() -> BTreeMap<String, String> {
         }
         return map;
     }
+    if cfg!(target_os = "macos") {
+        return query_macos_ifaces(&["ppp"]);
+    }
     query_linux_ifaces(&["ppp"])
 }
 
 pub fn get_tun_interfaces() -> BTreeMap<String, String> {
+    if cfg!(target_os = "macos") {
+        return query_macos_ifaces(&["utun", "tun", "tap"]);
+    }
     query_linux_ifaces(&["tun", "tap"])
+}
+
+fn query_macos_ifaces(prefixes: &[&str]) -> BTreeMap<String, String> {
+    let mut map = BTreeMap::new();
+    let Ok(output) = quiet_cmd("ifconfig").output() else {
+        return map;
+    };
+    let mut current = String::new();
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if !line.starts_with('\t') && !line.starts_with(' ') {
+            if let Some((name, _)) = line.split_once(':') {
+                current = name.to_string();
+            }
+        } else if prefixes.iter().any(|prefix| current.starts_with(prefix))
+            && let Some(address) = line.trim().strip_prefix("inet ")
+            && let Some(ip) = address.split_whitespace().next()
+        {
+            map.insert(current.clone(), ip.to_string());
+        }
+    }
+    map
 }
 
 pub fn prune_stale_state_if_dead(paths: &AppPaths) {
@@ -677,7 +879,8 @@ pub fn prune_stale_state_if_dead(paths: &AppPaths) {
     if !get_ppp_interfaces().is_empty() || !get_tun_interfaces().is_empty() {
         return;
     }
-    if which_bin("nmcli").is_some()
+    if cfg!(target_os = "linux")
+        && which_bin("nmcli").is_some()
         && let Ok(out) = quiet_cmd("nmcli")
             .args(["-t", "-f", "NAME", "connection", "show", "--active"])
             .output()
@@ -712,6 +915,9 @@ pub fn find_openvpn_bin() -> Option<PathBuf> {
             "/usr/sbin/openvpn",
             "/sbin/openvpn",
             "/usr/local/sbin/openvpn",
+            "/opt/homebrew/bin/openvpn",
+            "/usr/local/bin/openvpn",
+            "/opt/homebrew/sbin/openvpn",
         ] {
             let p = PathBuf::from(cand);
             if p.is_file() {
@@ -738,25 +944,37 @@ fn is_local_environment_failure(error: &str) -> bool {
         || low.contains("no space left on device")
 }
 
+fn parse_openvpn_version(line: &str) -> Option<(u32, u32)> {
+    line.split_whitespace().find_map(|token| {
+        let mut parts = token.split('.');
+        let major = parts.next()?.parse().ok()?;
+        let minor = parts.next()?.parse().ok()?;
+        Some((major, minor))
+    })
+}
+
 pub fn detect_openvpn_compat(ovpn_bin: &Path) -> OpenVpnCompat {
     let Ok(out) = quiet_cmd(ovpn_bin).arg("--version").output() else {
         return OpenVpnCompat::OpenVpn26;
     };
     let line = String::from_utf8_lossy(&out.stdout);
     let first = line.lines().next().unwrap_or("");
-    for tok in first.split_whitespace() {
-        let nums: Vec<u32> = tok.split('.').filter_map(|p| p.parse().ok()).collect();
-        if nums.len() >= 2 && nums[0] == 2 {
-            return if nums[1] >= 6 {
-                OpenVpnCompat::OpenVpn26
-            } else if nums[1] == 5 {
-                OpenVpnCompat::OpenVpn25
-            } else {
-                OpenVpnCompat::OpenVpn24
-            };
-        }
+    match parse_openvpn_version(first) {
+        Some((2, minor)) if minor >= 6 => OpenVpnCompat::OpenVpn26,
+        Some((2, 5)) => OpenVpnCompat::OpenVpn25,
+        Some((2, _)) => OpenVpnCompat::OpenVpn24,
+        _ => OpenVpnCompat::OpenVpn26,
     }
-    OpenVpnCompat::OpenVpn26
+}
+
+fn openvpn_version_at_least_26(ovpn_bin: &Path) -> bool {
+    let Ok(out) = quiet_cmd(ovpn_bin).arg("--version").output() else {
+        return false;
+    };
+    let line = String::from_utf8_lossy(&out.stdout);
+    let first = line.lines().next().unwrap_or("");
+    parse_openvpn_version(first)
+        .is_some_and(|(major, minor)| major > 2 || (major == 2 && minor >= 6))
 }
 
 fn manage_linux_l2tp_firewall(enable: bool) {
@@ -1104,9 +1322,13 @@ fn restore_linux_sysctls(paths: &AppPaths) {
 }
 
 fn stop_ikev1_daemon_and_xfrm(paths: &AppPaths) {
-    if let Ok(txt) = fs::read_to_string(&paths.ikev1_pid)
-        && let Ok(pid) = txt.trim().parse::<u32>()
-        && pid_matches_cmdline(pid, "_ikev1")
+    if let Some((pid, _)) = read_native_pid_record(&paths.ikev1_pid)
+        && native_pid_matches(
+            &paths.ikev1_pid,
+            pid,
+            crate::native::NATIVE_IKEV1_MARKER,
+            "_ikev1",
+        )
     {
         terminate_pid(pid, false);
         for _ in 0..16 {
@@ -1269,7 +1491,8 @@ pub fn cleanup_existing_vpn_with_progress(
     }
 
     // NetworkManager profiles on Linux
-    if which_bin("nmcli").is_some()
+    if cfg!(target_os = "linux")
+        && which_bin("nmcli").is_some()
         && let Ok(out) = quiet_cmd("nmcli")
             .args(["-t", "-f", "UUID,NAME,TYPE", "connection", "show"])
             .output()
@@ -1301,7 +1524,7 @@ pub fn cleanup_existing_vpn_with_progress(
     // Standalone OpenVPN daemon
     if let Ok(txt) = fs::read_to_string(&paths.ovpn_pid)
         && let Ok(pid) = txt.trim().parse::<u32>()
-        && pid_matches_cmdline(pid, "openvpn")
+        && pid_matches_executable(pid, "openvpn")
     {
         if !quiet {
             on_progress(ProgressEvent::Info(format!(
@@ -1314,7 +1537,7 @@ pub fn cleanup_existing_vpn_with_progress(
     let _ = fs::remove_file(&paths.ovpn_pid);
     purge_cached_vpn_profiles(paths, quiet, &mut on_progress);
 
-    if is_root_or_admin() {
+    if cfg!(target_os = "linux") && is_root_or_admin() {
         if paths.l2tp_resolv_bak.exists() {
             let resolv = Path::new("/etc/resolv.conf");
             if !resolv.is_symlink() {
@@ -1371,7 +1594,7 @@ pub fn cleanup_existing_vpn_with_progress(
     }
 }
 
-/// Connects Linux L2TP/IPsec using our built-in pure-Rust `_ikev1` + kernel XFRM + `xl2tpd`.
+/// Connects Linux L2TP/IPsec using the native pure-Rust IKEv1 helper, kernel XFRM, and `xl2tpd`.
 pub async fn connect_l2tp_linux_builtin(
     paths: &AppPaths,
     server: &VpnServer,
@@ -1405,7 +1628,7 @@ pub async fn connect_l2tp_linux_builtin(
             .status();
     }
     stop_ikev1_daemon_and_xfrm(paths);
-    fs::create_dir_all(&paths.l2tp_run_dir).map_err(|e| e.to_string())?;
+    ensure_dir(&paths.l2tp_run_dir).map_err(|e| e.to_string())?;
 
     // Pin /32 route to VPN server via physical gateway
     let mut rt_args = vec![
@@ -1436,24 +1659,31 @@ pub async fn connect_l2tp_linux_builtin(
 
     let before_ppp = get_ppp_interfaces();
 
-    // Spawn built-in `vpngate _ikev1 <ip> <state_file>` subprocess.
-    // Detached + console-hidden: the daemon outlives the GUI/web front end and must never
-    // allocate a console window (which would flash and linger behind the desktop app).
+    // Spawn the native IKEv1 helper without the legacy command-line protocol.
+    // Detached + console-hidden: the daemon outlives the GUI and must never allocate a
+    // console window (which would flash and linger behind the desktop app).
     let _ = fs::remove_file(&paths.ikev1_state);
     let self_exe = env::current_exe().map_err(|e| e.to_string())?;
     let mut ike_child = quiet_detached_cmd(self_exe)
-        // Internal daemons are always background helpers: `--headless` keeps the CLI from
-        // touching any console API, so no window can ever appear for them.
-        .arg("--headless")
-        .arg("_ikev1")
-        .arg(&server.ip)
-        .arg(&paths.ikev1_state)
+        .env_remove(crate::native::NATIVE_MONITOR_ENV)
+        .env(crate::native::NATIVE_IKEV1_SERVER_ENV, &server.ip)
+        .env(crate::native::NATIVE_IKEV1_STATE_ENV, &paths.ikev1_state)
+        .env("VPNGATE_CACHE_DIR", &paths.cache_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .spawn()
-        .map_err(|e| format!("Failed spawning _ikev1 daemon: {e}"))?;
-    let _ = fs::write(&paths.ikev1_pid, format!("{}\n", ike_child.id()));
+        .map_err(|e| format!("Failed spawning native IKEv1 daemon: {e}"))?;
+    let _ = write_file_no_follow(
+        &paths.ikev1_pid,
+        format!(
+            "{}\n{}\n",
+            ike_child.id(),
+            crate::native::NATIVE_IKEV1_MARKER
+        )
+        .as_bytes(),
+        0o600,
+    );
     fix_owner(&paths.ikev1_pid);
 
     // Wait up to 9s for Phase 1 + Quick Mode + XFRM SA installation (with live 100ms spinner)
@@ -1499,30 +1729,29 @@ pub async fn connect_l2tp_linux_builtin(
     let ppp_opts = paths.l2tp_run_dir.join("ppp-options");
     let pppd_log = paths.l2tp_run_dir.join("pppd.log");
     let _ = fs::remove_file(&pppd_log);
-    fs::write(
+    write_file_no_follow(
         &ppp_opts,
         format!(
             "ipcp-accept-local\nipcp-accept-remote\nnoccp\nnoauth\nlcp-echo-interval 30\nlcp-echo-failure 4\nconnect-delay 2000\nmtu 1400\nmru 1400\nnodefaultroute\nusepeerdns\nrefuse-eap\nname \"vpn\"\npassword \"vpn\"\nlogfile {}\n",
             pppd_log.display()
-        ),
+        )
+        .as_bytes(),
+        0o600,
     )
     .map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = fs::set_permissions(&ppp_opts, fs::Permissions::from_mode(0o600));
-    }
 
     let xl_conf = paths.l2tp_run_dir.join("xl2tpd.conf");
     let xl_pid = paths.l2tp_run_dir.join("xl2tpd.pid");
     let xl_ctl = paths.l2tp_run_dir.join("xl2tpd-control");
-    fs::write(
+    write_file_no_follow(
         &xl_conf,
         format!(
             "[global]\nport = 1701\naccess control = no\n\n[lac l2tp]\nlns = {}\nppp debug = yes\npppoptfile = {}\nautodial = yes\nredial = no\ntunnel rws = 8\ntx bps = 100000000\nrx bps = 100000000\n",
             server.ip,
             ppp_opts.display()
-        ),
+        )
+        .as_bytes(),
+        0o600,
     )
     .map_err(|e| e.to_string())?;
 
@@ -1800,7 +2029,7 @@ fn ensure_linux_openvpn_split_default(dev: &str) {
 }
 
 /// Connects OpenVPN on Desktop (`nmcli` optional on Linux, plus the direct `openvpn` daemon
-/// on Linux and Windows).
+/// on Linux, Windows, and macOS).
 pub async fn connect_openvpn_desktop(
     paths: &AppPaths,
     server: &VpnServer,
@@ -1811,6 +2040,12 @@ pub async fn connect_openvpn_desktop(
     mut on_progress: impl FnMut(ProgressEvent),
 ) -> std::result::Result<(String, String), String> {
     let ovpn_bin = find_openvpn_bin().ok_or("OpenVPN binary (`openvpn`) not found")?;
+    if cfg!(target_os = "macos") && !openvpn_version_at_least_26(&ovpn_bin) {
+        return Err(
+            "OpenVPN 2.6 or newer is required on macOS; install OpenVPN 2.6+ with Homebrew and try again"
+                .to_string(),
+        );
+    }
     let compat = detect_openvpn_compat(&ovpn_bin);
 
     let opts = OvpnPatchOptions {
@@ -1966,7 +2201,11 @@ pub async fn connect_openvpn_desktop(
     } else {
         // Flags were already applied by `quiet_detached_cmd`; re-applying them is a no-op.
         let child = cmd.spawn().map_err(|e| format!("openvpn spawn: {e}"))?;
-        let _ = fs::write(&paths.ovpn_pid, format!("{}\n", child.id()));
+        let _ = write_file_no_follow(
+            &paths.ovpn_pid,
+            format!("{}\n", child.id()).as_bytes(),
+            0o600,
+        );
     }
 
     let eff_timeout = if cfg!(target_os = "windows") {
@@ -2064,7 +2303,7 @@ pub async fn connect_openvpn_desktop(
     // Kill failed/timed-out OpenVPN child immediately so no background retry loop lingers
     if let Ok(txt) = fs::read_to_string(&paths.ovpn_pid)
         && let Ok(pid) = txt.trim().parse::<u32>()
-        && (cfg!(target_os = "windows") || pid_matches_cmdline(pid, "openvpn"))
+        && pid_matches_executable(pid, "openvpn")
     {
         terminate_pid(pid, cfg!(target_os = "windows"));
     }
@@ -2126,7 +2365,7 @@ pub async fn verify_tunnel_egress_with_progress(
     out
 }
 
-/// Checks active VPN session link + optional data-plane egress health for `vpngate _monitor`.
+/// Checks active VPN session link and optional data-plane egress health for the native monitor.
 pub async fn is_vpn_tunnel_healthy(
     paths: &AppPaths,
     state: &ActiveSessionState,
@@ -2138,11 +2377,15 @@ pub async fn is_vpn_tunnel_healthy(
             return (false, "PPP interface went down".to_string());
         }
         if cfg!(target_os = "linux") {
-            let pid = fs::read_to_string(&paths.ikev1_pid)
-                .ok()
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(0);
-            if pid == 0 || !pid_matches_cmdline(pid, "_ikev1") {
+            let Some((pid, _)) = read_native_pid_record(&paths.ikev1_pid) else {
+                return (false, "built-in IKEv1/XFRM daemon exited".to_string());
+            };
+            if !native_pid_matches(
+                &paths.ikev1_pid,
+                pid,
+                crate::native::NATIVE_IKEV1_MARKER,
+                "_ikev1",
+            ) {
                 return (false, "built-in IKEv1/XFRM daemon exited".to_string());
             }
         }
@@ -2178,8 +2421,10 @@ pub fn spawn_auto_reconnect_monitor(paths: &AppPaths) -> u32 {
     };
     // The watchdog outlives the GUI, so it is spawned fully detached and console-free.
     let mut cmd = quiet_detached_cmd(self_exe);
-    cmd.arg("--headless")
-        .arg("_monitor")
+    cmd.env_remove(crate::native::NATIVE_IKEV1_SERVER_ENV)
+        .env_remove(crate::native::NATIVE_IKEV1_STATE_ENV)
+        .env(crate::native::NATIVE_MONITOR_ENV, "1")
+        .env("VPNGATE_CACHE_DIR", &paths.cache_dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -2187,7 +2432,11 @@ pub fn spawn_auto_reconnect_monitor(paths: &AppPaths) -> u32 {
         return 0;
     };
     let pid = child.id();
-    let _ = fs::write(&paths.monitor_pid, format!("{pid}\n"));
+    let _ = write_file_no_follow(
+        &paths.monitor_pid,
+        format!("{pid}\n{}\n", crate::native::NATIVE_MONITOR_MARKER).as_bytes(),
+        0o600,
+    );
     fix_owner(&paths.monitor_pid);
     pid
 }
@@ -2199,14 +2448,7 @@ fn append_monitor_log(paths: &AppPaths, msg: &str) {
     let mm = (tod % 3600) / 60;
     let ss = tod % 60;
     let line = format!("[{hh:02}:{mm:02}:{ss:02} UTC] {msg}\n");
-    if let Ok(mut f) = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&paths.monitor_log)
-    {
-        use std::io::Write as _;
-        let _ = f.write_all(line.as_bytes());
-    }
+    let _ = append_file_no_follow(&paths.monitor_log, line.as_bytes(), 0o600);
     fix_owner(&paths.monitor_log);
 }
 
@@ -2279,17 +2521,38 @@ pub async fn engage_candidates_with_progress(
     cfg: &ConnectSessionConfig,
     mut on_progress: impl FnMut(ProgressEvent),
 ) -> i32 {
-    if candidates.is_empty() {
+    let capabilities = current_capabilities();
+    if !capabilities.supports_filter(cfg.proto_filter) {
+        on_progress(ProgressEvent::Warn(format!(
+            "{} does not support an automated {:?} tunnel; choose a supported protocol or an Apple configuration profile.",
+            capabilities.target.as_str(),
+            cfg.proto_filter
+        )));
+        return 2;
+    }
+    let effective_filter = effective_protocol_filter(cfg.proto_filter, capabilities);
+    let supported = supported_candidates(candidates, cfg.proto_filter, capabilities);
+    if supported.is_empty() {
+        on_progress(ProgressEvent::Warn(
+            "No relay in this selection supports a tunnel protocol available on this host."
+                .to_string(),
+        ));
         return 1;
     }
+    let effective_cfg = ConnectSessionConfig {
+        proto_filter: effective_filter,
+        ..cfg.clone()
+    };
+    let cfg = &effective_cfg;
+    let candidates = supported;
     if cfg.in_monitor {
-        return engage_candidates_body(paths, candidates, cfg, on_progress).await;
+        return engage_candidates_body(paths, &candidates, cfg, on_progress).await;
     }
     let outcome = tokio::select! {
         biased;
         _ = tokio::signal::ctrl_c() => None,
         _ = wait_for_cancel_file(cfg.cancel_file.as_deref()) => None,
-        rc = engage_candidates_body(paths, candidates, cfg, &mut on_progress) => Some(rc),
+        rc = engage_candidates_body(paths, &candidates, cfg, &mut on_progress) => Some(rc),
     };
     match outcome {
         Some(rc) => rc,
@@ -2537,9 +2800,15 @@ async fn engage_candidates_body(
                             "  -> Engaging Windows 11 Native L2TP/IPsec (`RASMAN`/`IKEEXT`, PSK='vpn', Zero IKEv2) on {} ...",
                             srv.ip
                         )
-                    } else {
+                    } else if cfg!(target_os = "linux") {
                         format!(
                             "  -> Engaging Built-In IKEv1/XFRM (PSK='vpn', Zero IKEv2) + xl2tpd on {} ...",
+                            srv.ip
+                        )
+                    } else {
+                        format!(
+                            "  -> Automated L2TP is unavailable on {}; use an Apple profile or OpenVPN on {}",
+                            current_capabilities().target.as_str(),
                             srv.ip
                         )
                     }));
@@ -2553,7 +2822,7 @@ async fn engage_candidates_body(
                         )
                         .await
                         .map(|d| (d, "win-ras-l2tp".to_string()))
-                    } else {
+                    } else if cfg!(target_os = "linux") {
                         connect_l2tp_linux_builtin(
                             paths,
                             srv,
@@ -2566,6 +2835,8 @@ async fn engage_candidates_body(
                             let label = format!("builtin-xfrm-{d}");
                             (d, label)
                         })
+                    } else {
+                        Err("Automated L2TP requires an Apple configuration profile on this host; choose OpenVPN instead".to_string())
                     };
 
                     match res {
@@ -2875,13 +3146,22 @@ fn record_active_session(
     let _ = atomic_write_json(&paths.active_state, &st);
 }
 
-/// Background Auto-Reconnect Watchdog (`vpngate _monitor`).
+/// Background Auto-Reconnect Watchdog started by the native helper environment.
 pub async fn run_monitor_daemon(paths: &AppPaths) -> i32 {
     if !is_root_or_admin() {
         return 1;
     }
     let _ = paths.ensure_dirs();
-    let _ = fs::write(&paths.monitor_pid, format!("{}\n", std::process::id()));
+    let _ = write_file_no_follow(
+        &paths.monitor_pid,
+        format!(
+            "{}\n{}\n",
+            std::process::id(),
+            crate::native::NATIVE_MONITOR_MARKER
+        )
+        .as_bytes(),
+        0o600,
+    );
     fix_owner(&paths.monitor_pid);
     append_monitor_log(
         paths,
@@ -2934,13 +3214,29 @@ pub async fn run_monitor_daemon(paths: &AppPaths) -> i32 {
         let Ok(servers) = get_servers_cached(paths, false).await else {
             continue;
         };
-        let pfilter = ProtocolFilter::from_cli_str(&state.proto_choice).unwrap_or_default();
+        let requested_pfilter =
+            ProtocolFilter::from_cli_str(&state.proto_choice).unwrap_or_default();
+        let capabilities = current_capabilities();
+        let pfilter = if capabilities.supports_filter(requested_pfilter) {
+            requested_pfilter
+        } else {
+            append_monitor_log(
+                paths,
+                &format!(
+                    "Saved protocol {:?} is unavailable on {}; falling back to the supported automatic protocols.",
+                    requested_pfilter,
+                    capabilities.target.as_str()
+                ),
+            );
+            ProtocolFilter::Auto
+        };
+        let effective_pfilter = effective_protocol_filter(pfilter, capabilities);
         let sby = SortBy::from_cli_str(&state.sort_key).unwrap_or_default();
         let mut cands = filter_by_country(
-            &filter_by_protocol(&servers, pfilter),
+            &supported_candidates(&servers, pfilter, capabilities),
             Some(&state.region_label),
         );
-        sort_servers(&mut cands, sby, pfilter);
+        sort_servers(&mut cands, sby, effective_pfilter);
         cands.retain(|s| s.ip != state.server_ip);
 
         let dns_vec: Vec<String> = state
@@ -2950,7 +3246,7 @@ pub async fn run_monitor_daemon(paths: &AppPaths) -> i32 {
             .collect();
         let cfg = ConnectSessionConfig {
             region_label: state.region_label.clone(),
-            proto_filter: pfilter,
+            proto_filter: effective_pfilter,
             sort_by: sby,
             limit: 12,
             timeout_secs: state.timeout,
@@ -3001,6 +3297,22 @@ mod local_failure_tests {
                 "{error} says something about the relay"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod openvpn_version_tests {
+    use super::parse_openvpn_version;
+
+    #[test]
+    fn parses_supported_version_boundaries() {
+        assert_eq!(parse_openvpn_version("OpenVPN 2.6.12"), Some((2, 6)));
+        assert_eq!(parse_openvpn_version("OpenVPN 2.5.5"), Some((2, 5)));
+        assert_eq!(parse_openvpn_version("OpenVPN 3.0.0"), Some((3, 0)));
+        assert_eq!(parse_openvpn_version("OpenVPN unknown"), None);
+        assert_eq!(parse_openvpn_version("OpenVPN"), None);
+        assert_eq!(parse_openvpn_version("OpenVPN 2"), None);
+        assert_eq!(parse_openvpn_version("OpenVPN 2.x.12"), None);
     }
 }
 

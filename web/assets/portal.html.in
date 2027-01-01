@@ -129,16 +129,17 @@
             <strong>Desktop:</strong> Choose your OS, then download the matching installer asset from the latest GitHub Release. Each installer embeds the prebuilt GUI and CLI, installs the Desktop app directly, and creates or provides an app shortcut that opens the GUI. No client archive download or separate installer app is involved.
           </div>
           <div class="pill-row" id="install-os-pills" style="margin-top:8px">
-            <button type="button" class="chip active" data-install-os="linux">Linux x64</button>
+            <button type="button" class="chip" data-install-os="linux">Linux x64</button>
             <button type="button" class="chip" data-install-os="macos">macOS</button>
             <button type="button" class="chip" data-install-os="windows">Windows x64 / ARM64</button>
           </div>
-          <div class="card-subtitle" id="install-os-hint" style="margin-top:8px">Linux x64 · click-to-run graphical installer</div>
-          <div class="card-subtitle" id="install-os-info" style="margin-top:6px">Download vpngate-installer-linux-x64.AppImage. It is a genuine AppImage, not a shell script, and opens the graphical installer flow when launched. Double-click it; if the download is not marked executable, enable execution in Properties → Permissions. The dialogs install or upgrade the GUI and CLI, create an app-menu shortcut, offer to launch the app, and can uninstall when opened again. Run as your desktop user, not sudo. Requires Zenity, YAD, or KDE KDialog (with qdbus for progress); AppImage FUSE support may be needed on some distributions.</div>
+          <button type="button" class="chip active" data-install-os="generic">Other desktop</button>
+          <div class="card-subtitle" id="install-os-hint" style="margin-top:8px">Choose the package for your desktop</div>
+          <div class="card-subtitle" id="install-os-info" style="margin-top:6px">Your device could not be identified reliably. Choose the Linux, Windows, or macOS Apple Silicon package that matches your system from GitHub Releases; the profile generator uses a generic OpenVPN configuration until then.</div>
           <div style="margin-top:10px">
             <a class="btn btn-sm" id="desktop-installer-link" href="https://github.com/warmaster726/vpngate-connect/releases/latest" target="_blank" rel="noopener noreferrer">Open latest GitHub Release</a>
           </div>
-          <div class="card-subtitle" style="margin-top:8px">Release assets are unsigned but remain available unless removed. Packages are available for Linux x64, Windows x64 and ARM64, and macOS Apple Silicon (ARM64); macOS Intel and Linux ARM64 installers are not published.</div>
+          <div class="card-subtitle" style="margin-top:8px">Release assets remain available unless removed. Packages are available for Linux x64 (AppImage and Debian/Ubuntu .deb), Windows x64 and ARM64, and macOS Apple Silicon (ARM64). The macOS app is ad-hoc signed but not notarized; macOS Intel and Linux ARM64 installers are not published.</div>
         </details>
       </div>
 

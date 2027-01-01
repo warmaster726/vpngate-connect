@@ -179,6 +179,7 @@ pub fn package_client(options: &PackageClientArgs) -> Result<()> {
         ("windows-x64", ".exe", "windows"),
         ("windows-arm64", ".exe", "windows"),
         ("linux-x64", "", "linux"),
+        ("macos-arm64", "", "macos"),
     ];
     let (_, suffix, platform) = targets
         .iter()
