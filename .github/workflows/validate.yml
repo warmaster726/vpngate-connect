@@ -71,6 +71,11 @@ jobs:
       - name: Run Rust installer, updater, core, and CLI tests
         run: CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli
 
+      # Type-check the desktop GUI on every change: production installer jobs build it with
+      # --locked on every platform, so a GUI compile break must never reach them.
+      - name: Type-check the desktop GUI crate
+        run: CARGO_BUILD_JOBS=1 cargo check --locked --manifest-path crates/vpngate-gui/Cargo.toml --all-targets
+
       - name: Validate workflows, versions, Cargo bin defaults, and packaging policy
         run: |
           node .github/scripts/validate-workflows.mjs
