@@ -1,6 +1,10 @@
 //! Isolated Cloudflare Worker — VPN Gate Connect profile console.
 //! Browser UI is HTML/CSS/JS; edge logic is Rust (`workers-rs`).
 
+// Native test builds compile these shared modules without the wasm-only edge
+// module. Their items are used by the worker when targeting wasm32.
+#![cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+
 mod country;
 mod model;
 mod parse;
@@ -45,7 +49,7 @@ mod edge {
     use serde_json::{json, Value};
 
     fn json_response(payload: &Value, status: u16) -> Result<Response> {
-        let mut headers = Headers::new();
+        let headers = Headers::new();
         headers.set("Content-Type", "application/json; charset=utf-8")?;
         headers.set("X-Content-Type-Options", "nosniff")?;
         headers.set("Referrer-Policy", "no-referrer")?;
@@ -72,7 +76,7 @@ mod edge {
         }
 
         if path == "/manifest.webmanifest" {
-            let mut headers = Headers::new();
+            let headers = Headers::new();
             headers.set("Content-Type", "application/manifest+json; charset=utf-8")?;
             headers.set("X-Content-Type-Options", "nosniff")?;
             headers.set("Referrer-Policy", "no-referrer")?;
@@ -90,7 +94,7 @@ mod edge {
         }
 
         if path == "/icon.svg" {
-            let mut headers = Headers::new();
+            let headers = Headers::new();
             headers.set("Content-Type", "image/svg+xml; charset=utf-8")?;
             headers.set("Cache-Control", "public, max-age=86400")?;
             return Ok(Response::ok(ICON_SVG)?.with_headers(headers));
@@ -123,7 +127,7 @@ mod edge {
             let dns = sanitize_dns_list(Some(&param(&url, "dns")));
             let found = gate.found.unwrap();
             let xml = build_apple_l2tp_mobileconfig(&found, &dns);
-            let mut headers = Headers::new();
+            let headers = Headers::new();
             headers.set("Content-Type", "application/x-apple-aspen-config")?;
             headers.set("Cache-Control", "no-store")?;
             return Ok(Response::ok(xml)?.with_headers(headers));
@@ -212,7 +216,7 @@ mod edge {
                 let home = url.join("/")?;
                 return Response::redirect_with_status(home, 303);
             }
-            let mut headers = Headers::new();
+            let headers = Headers::new();
             headers.set("Content-Type", "application/x-openvpn-profile")?;
             headers.set(
                 "Content-Disposition",
@@ -352,7 +356,7 @@ mod edge {
         }
 
         if path == "/" || path == "/index.html" {
-            let mut headers = Headers::new();
+            let headers = Headers::new();
             headers.set("Content-Type", "text/html; charset=utf-8")?;
             headers.set(
                 "Content-Security-Policy",

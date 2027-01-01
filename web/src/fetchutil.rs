@@ -35,7 +35,7 @@ pub async fn fetch_text_timeout(
         .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
         .collect();
     let fetch_fut = async move {
-        let mut headers = Headers::new();
+        let headers = Headers::new();
         let _ = headers.set("User-Agent", USER_AGENT);
         for (k, v) in &extra_owned {
             let _ = headers.set(k, v);
@@ -63,8 +63,8 @@ pub async fn fetch_text_timeout(
             url: url_owned,
         })
     };
-    let mut fetch_f = pin!(fetch_fut);
-    let mut to = pin!(TimeoutFuture::new(timeout_ms));
+    let fetch_f = pin!(fetch_fut);
+    let to = pin!(TimeoutFuture::new(timeout_ms));
     match select(fetch_f, to).await {
         Either::Left((v, _)) => v,
         Either::Right(_) => None,

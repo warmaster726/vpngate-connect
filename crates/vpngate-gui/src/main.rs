@@ -247,6 +247,8 @@ enum ToolAction {
     Status,
     Doctor,
     Probe,
+    // The button that constructs this action is only present on macOS.
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     AppleProfile,
     Disconnect,
     Watchdog(&'static str),

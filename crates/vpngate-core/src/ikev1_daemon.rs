@@ -220,9 +220,9 @@ pub fn ike_calc_keymat(
 pub fn run_ikev1_crypto_self_test() -> std::result::Result<(), String> {
     for alg in [IkeCipher::Aes256, IkeCipher::Aes128, IkeCipher::Des3] {
         // Build random buffers directly so no constant zero IV can reach the CBC API.
-        let mut key: Vec<u8> = (0..alg.key_len()).map(|_| rand::random::<u8>()).collect();
-        let mut iv: Vec<u8> = (0..alg.block_len()).map(|_| rand::random::<u8>()).collect();
-        let mut pt: Vec<u8> = (0..alg.block_len() * 2)
+        let key: Vec<u8> = (0..alg.key_len()).map(|_| rand::random::<u8>()).collect();
+        let iv: Vec<u8> = (0..alg.block_len()).map(|_| rand::random::<u8>()).collect();
+        let pt: Vec<u8> = (0..alg.block_len() * 2)
             .map(|_| rand::random::<u8>())
             .collect();
         let ct = ike_cbc_crypt(alg, &key, &iv, &pt, true)?;
