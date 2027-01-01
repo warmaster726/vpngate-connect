@@ -75,13 +75,42 @@ jobs:
           log="$RUNNER_TEMP/rust-tests.log"
           CARGO_BUILD_JOBS=1 cargo test --locked -p vpngate-installer -p vpngate-core -p vpngate-cli >"$log" 2>&1
           status=$?
-          cat "$log"
           if [ "$status" -ne 0 ]; then
             echo "::error::Rust test command failed with status $status"
             head -80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/' || true
             tail -80 "$log" | sed -e 's/%/%25/g' -e 's/\r/%0D/g' -e 's/^/::error::/' || true
           fi
+          cat "$log"
           exit "$status"
+
+      - name: Publish Rust test diagnostics
+        if: failure()
+        permissions:
+          contents: read
+          checks: write
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const log = fs.readFileSync(`${process.env.RUNNER_TEMP}/rust-tests.log`, 'utf8');
+            const { data } = await github.rest.checks.listForRepo({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              head_sha: context.sha,
+              check_name: 'Format, test, and authoring checks',
+            });
+            const check = data.check_runs.find((run) => run.status === 'in_progress') || data.check_runs[0];
+            if (!check) throw new Error('Could not find the current check run');
+            await github.rest.checks.update({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              check_run_id: check.id,
+              output: {
+                title: 'Rust test diagnostics',
+                summary: 'Cargo test output (last 50000 characters):',
+                text: log.slice(-50000),
+              },
+            });
 
       - name: Validate workflows, versions, Cargo bin defaults, and packaging policy
         run: |
