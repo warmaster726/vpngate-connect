@@ -72,3 +72,6 @@ web/node_modules/
 web/build/
 __pycache__/
 *.py[cod]
+
+# --- Rust toolchain pip-install artifacts ---
+*.whl

@@ -22,6 +22,7 @@ pub mod ikev1;
 pub mod ikev1_daemon;
 pub mod interactive_instance;
 pub mod native;
+pub mod ovpn_engine;
 pub mod parser;
 pub mod platform;
 pub mod profile;
@@ -67,6 +68,7 @@ pub use interactive_instance::{
     InteractiveInstanceError, InteractiveInstanceGuard, acquire_interactive_instance,
     acquire_interactive_instances,
 };
+pub use ovpn_engine::{DataCipher, OvpnConfig, OvpnTunnel, PushReply};
 pub use parser::{
     OfficialMirrorSite, normalize_mirror_base_url, parse_sdise_csv_into, parse_vpngate_csv_into,
     parse_vpngate_html_into, parse_vpngate_mirror_sites_html,

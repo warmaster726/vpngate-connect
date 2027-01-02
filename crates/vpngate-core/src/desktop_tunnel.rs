@@ -5,6 +5,7 @@ use std::fs;
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
@@ -23,6 +24,7 @@ use crate::dns::{
 };
 use crate::ikev1::{probe_tcp, verify_l2tp_psk_vpn};
 use crate::ikev1_daemon::VPNGATE_XFRM_REQID;
+use crate::ovpn_engine::{OvpnConfig, OvpnTunnel, PushReply};
 use crate::platform::{current_capabilities, effective_protocol_filter, supported_candidates};
 use crate::profile::{OvpnPatchOptions, build_patched_ovpn};
 use crate::protocol::{
@@ -1521,6 +1523,10 @@ pub fn cleanup_existing_vpn_with_progress(
         }
     }
 
+    // In-process native OVPN engine pump loops.
+    #[cfg(target_os = "linux")]
+    stop_native_ovpn_tunnels();
+
     // Standalone OpenVPN daemon
     if let Ok(txt) = fs::read_to_string(&paths.ovpn_pid)
         && let Ok(pid) = txt.trim().parse::<u32>()
@@ -2027,6 +2033,207 @@ fn ensure_linux_openvpn_split_default(dev: &str) {
             .status();
     }
 }
+
+// ──────────────────────────────────────────────────────────────────────────
+// In-process OpenVPN engine (native)
+// ──────────────────────────────────────────────────────────────────────────
+
+/// Global registry of active native OVPN tunnels, keyed by TUN device name.
+/// Each entry holds an `Arc<AtomicBool>` stop flag that `cleanup_existing_vpn`
+/// can set to signal the pump loop to exit.
+#[cfg(target_os = "linux")]
+static NATIVE_OVPN_TUNNELS: std::sync::Mutex<
+    std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
+> = std::sync::Mutex::new(std::collections::HashMap::new());
+
+/// Signal all active native OVPN pump loops to stop.
+#[cfg(target_os = "linux")]
+fn stop_native_ovpn_tunnels() {
+    if let Ok(mut map) = NATIVE_OVPN_TUNNELS.lock() {
+        for flag in map.values() {
+            flag.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        map.clear();
+    }
+}
+
+/// Apply PUSH_REPLY directives (ifconfig, routes, redirect-gateway, DNS) to
+/// the TUN device using `ip` and the existing DNS helpers.
+#[cfg(target_os = "linux")]
+fn apply_ovpn_push_reply(paths: &AppPaths, dev: &str, push: &PushReply, dns_servers: &[String]) {
+    if !is_root_or_admin() {
+        return;
+    }
+    // Set interface IP addresses from `ifconfig local remote`.
+    if let (Some(local), Some(remote)) = (&push.ifconfig_local, &push.ifconfig_remote) {
+        let _ = quiet_cmd("ip")
+            .args(["-4", "addr", "add", local, "dev", dev])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        let _ = quiet_cmd("ip")
+            .args(["-4", "addr", "add", remote, "dev", dev])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    // Add the TUN interface up.
+    let _ = quiet_cmd("ip")
+        .args(["link", "set", dev, "up"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    // Route-gateway / redirect-gateway.
+    if push.redirect_gateway {
+        ensure_linux_openvpn_split_default(dev);
+    } else if let Some(gw) = &push.route_gateway {
+        let _ = quiet_cmd("ip")
+            .args(["-4", "route", "add", "default", "via", gw, "dev", dev])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    // Additional routes.
+    for (dst, mask) in &push.routes {
+        let cidr = if mask == "255.255.255.255" {
+            dst.clone()
+        } else {
+            format!("{dst}/{mask}")
+        };
+        let _ = quiet_cmd("ip")
+            .args(["-4", "route", "add", &cidr, "dev", dev])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    // DNS: use PUSH_REPLY DNS servers if present, otherwise the caller's list.
+    let push_dns = if !push.dns_servers.is_empty() {
+        push.dns_servers.clone()
+    } else {
+        dns_servers.to_vec()
+    };
+    apply_linux_tunnel_dns(paths, dev, &[], &push_dns);
+}
+
+/// Connect to an OpenVPN server using the built-in in-process engine.
+///
+/// This path creates a TUN device, establishes the TLS control channel and
+/// data-channel keys in-process (no external `openvpn` binary), applies the
+/// server's PUSH_REPLY routes/DNS, and starts a background pump loop that
+/// forwards IP packets between the TUN device and the OpenVPN tunnel.
+///
+/// Returns `(tun_device_name, "native-ovpn")` on success.
+#[cfg(target_os = "linux")]
+pub async fn connect_openvpn_native(
+    paths: &AppPaths,
+    server: &VpnServer,
+    transport: VpnProtocol,
+    dns_servers: &[String],
+    timeout_secs: u64,
+    mut on_progress: impl FnMut(ProgressEvent),
+) -> std::result::Result<(String, String), String> {
+    use crate::ovpn_engine::TunDevice;
+    use crate::ovpn_engine::pump_tun_to_ovpn;
+    use std::sync::atomic::AtomicBool;
+
+    ensure_linux_tun_device();
+    snapshot_and_apply_linux_sysctls(paths, false);
+    manage_linux_l2tp_firewall(true);
+    pin_linux_server_host_route(paths, &server.ip);
+
+    // Patch the profile and parse it into an OvpnConfig.
+    let compat = OpenVpnCompat::OpenVpn26; // native engine assumes 2.6-compatible
+    let opts = OvpnPatchOptions {
+        platform: TargetPlatform::current(),
+        compat,
+        transport,
+        windows_driver: WindowsOvpnDriver::TapWindows6,
+        dns_servers: dns_servers.to_vec(),
+    };
+    let patched = build_patched_ovpn(server, &opts).map_err(|e| e.to_string())?;
+    let cfg = OvpnConfig::parse(&patched).map_err(|e| e.to_string())?;
+
+    // Establish the tunnel (TLS handshake + key-method-2 + AEAD key derivation).
+    on_progress(ProgressEvent::Transient {
+        stage: "OpenVPN TLS handshake (native engine)".to_string(),
+        elapsed_secs: 0,
+        max_secs: timeout_secs,
+        tick: 0,
+    });
+
+    let tunnel = OvpnTunnel::connect(&cfg)
+        .await
+        .map_err(|e| format!("native OVPN engine: {e}"))?;
+
+    on_progress(ProgressEvent::Transient {
+        stage: "OpenVPN data channel keys negotiated".to_string(),
+        elapsed_secs: 1,
+        max_secs: timeout_secs,
+        tick: 1,
+    });
+
+    // Create the TUN device.
+    let tun_name = format!("vpngate{}", std::process::id() % 1000);
+    let tun_dev =
+        TunDevice::open(&tun_name).map_err(|e| format!("TUN device creation failed: {e}"))?;
+    let tun_file = crate::ovpn_engine::tun_file(&tun_dev);
+
+    // Apply PUSH_REPLY routes and DNS.
+    let push = tunnel.push_reply.clone();
+    apply_ovpn_push_reply(paths, &tun_dev.name, &push, dns_servers);
+
+    // Spawn the pump loop in the background.
+    let mut tunnel_for_task = tunnel;
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_clone = stop.clone();
+    let tun_file_clone = tun_file
+        .try_clone()
+        .map_err(|e| format!("TUN file clone failed: {e}"))?;
+
+    let pump_handle = tokio::spawn(async move {
+        let _ = pump_tun_to_ovpn(&tun_file_clone, &mut tunnel_for_task, &stop_clone).await;
+    });
+
+    // Register the stop flag for teardown.
+    {
+        let mut map = NATIVE_OVPN_TUNNELS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        map.insert(tun_dev.name.clone(), stop.clone());
+    }
+
+    // Wait for the tunnel to be established (data plane ready).
+    let started = Instant::now();
+    let mut tick = 0usize;
+    while Instant::now() - started < Duration::from_secs(timeout_secs.max(20)) {
+        if !stop.load(std::sync::atomic::Ordering::SeqCst) {
+            // Check that the TUN interface is up.
+            let interfaces = get_tun_interfaces();
+            if interfaces.contains_key(&tun_dev.name) {
+                on_progress(ProgressEvent::ClearTransient);
+                return Ok((tun_dev.name, "native-ovpn".to_string()));
+            }
+        }
+        if tick.is_multiple_of(2) {
+            on_progress(ProgressEvent::Transient {
+                stage: "OpenVPN native engine — waiting for TUN interface".to_string(),
+                elapsed_secs: started.elapsed().as_secs(),
+                max_secs: timeout_secs.max(20),
+                tick: tick / 2,
+            });
+        }
+        tick += 1;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    on_progress(ProgressEvent::ClearTransient);
+
+    // Timed out — signal stop and clean up.
+    stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    let _ = pump_handle.await;
+    Err("OpenVPN native engine: TUN interface did not come up".to_string())
+}
+
+// ──────────────────────────────────────────────────────────────────────────
 
 /// Connects OpenVPN on Desktop (`nmcli` optional on Linux, plus the direct `openvpn` daemon
 /// on Linux, Windows, and macOS).
@@ -2974,7 +3181,42 @@ async fn engage_candidates_body(
                         "  -> Engaging {port_tag} on {} ...",
                         srv.ip
                     )));
-                    match connect_openvpn_desktop(
+
+                    // On Linux, try the built-in in-process OpenVPN engine first
+                    // (no external `openvpn` binary required). Fall back to the
+                    // external daemon if the native engine fails.
+                    #[cfg(target_os = "linux")]
+                    let ov_result = {
+                        match connect_openvpn_native(
+                            paths,
+                            srv,
+                            proto,
+                            &cfg.dns_servers,
+                            cfg.timeout_secs,
+                            &mut on_progress,
+                        )
+                        .await
+                        {
+                            Ok(r) => Ok(r),
+                            Err(native_err) => {
+                                on_progress(ProgressEvent::Warn(format!(
+                                    "  -> Native OVPN engine unavailable ({native_err}); falling back to external openvpn binary ..."
+                                )));
+                                connect_openvpn_desktop(
+                                    paths,
+                                    srv,
+                                    proto,
+                                    &cfg.engine,
+                                    &cfg.dns_servers,
+                                    cfg.timeout_secs,
+                                    &mut on_progress,
+                                )
+                                .await
+                            }
+                        }
+                    };
+                    #[cfg(not(target_os = "linux"))]
+                    let ov_result = connect_openvpn_desktop(
                         paths,
                         srv,
                         proto,
@@ -2983,8 +3225,9 @@ async fn engage_candidates_body(
                         cfg.timeout_secs,
                         &mut on_progress,
                     )
-                    .await
-                    {
+                    .await;
+
+                    match ov_result {
                         Ok((dev, backend)) => {
                             on_progress(ProgressEvent::Info(
                                 "  -> Tunnel up! Verifying end-to-end internet routing & egress IP ..."
