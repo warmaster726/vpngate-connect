@@ -631,11 +631,11 @@ fn wrap_control_packet(
 
     // Prepend header + session id.
     let header = (opcode << P_OPCODE_SHIFT) | (key_id & P_KEY_ID_MASK);
-    let mut final = Vec::with_capacity(out.len() + SID_SIZE + 1);
-    final.push(header);
-    final.extend_from_slice(&reliable.session_id);
-    final.extend_from_slice(&out);
-    final
+    let mut packet = Vec::with_capacity(out.len() + SID_SIZE + 1);
+    packet.push(header);
+    packet.extend_from_slice(&reliable.session_id);
+    packet.extend_from_slice(&out);
+    packet
 }
 
 /// An parsed incoming control packet.
