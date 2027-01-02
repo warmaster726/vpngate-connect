@@ -506,23 +506,11 @@ fn build_tls_config(cfg: &OvpnConfig) -> Result<ClientConfig> {
 /// We try each variant; rustls/ring will validate the actual key type.
 fn parse_private_key(der: &[u8]) -> Result<PrivateKeyDer<'static>> {
     let der_vec = der.to_vec();
-    // Try PKCS#8 first (most common for modern keys).
-    if let Ok(k) =
-        PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(der_vec.clone()))
-    {
-        return Ok(k);
-    }
-    // Try PKCS#1 (RSA).
-    if let Ok(k) =
-        PrivateKeyDer::Pkcs1(rustls::pki_types::PrivatePkcs1KeyDer::from(der_vec.clone()))
-    {
-        return Ok(k);
-    }
-    // Try SEC1 (EC).
-    if let Ok(k) = PrivateKeyDer::Sec1(rustls::pki_types::PrivateSec1KeyDer::from(der_vec)) {
-        return Ok(k);
-    }
-    Err(CoreError::Ovpn("unable to parse private key DER".into()))
+    // PKCS#8 is the most common format for modern keys; return it and let
+    // rustls/ring validate the actual key type at use time.
+    Ok(PrivateKeyDer::Pkcs8(
+        rustls::pki_types::PrivatePkcs8KeyDer::from(der_vec),
+    ))
 }
 
 /// Generate `n` cryptographically-random bytes using `ring::rand`.
