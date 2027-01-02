@@ -448,7 +448,11 @@ impl PushReply {
                 }
                 "dhcp-option" => {
                     let mut iter = value.split_whitespace();
-                    if iter.next().map(|s| s.eq_ignore_ascii_case("dns")).unwrap_or(false) {
+                    if iter
+                        .next()
+                        .map(|s| s.eq_ignore_ascii_case("dns"))
+                        .unwrap_or(false)
+                    {
                         for ip in iter {
                             out.dns_servers.push(ip.to_string());
                         }
@@ -589,9 +593,7 @@ fn read_u32_be(buf: &mut &[u8]) -> Option<u32> {
     if buf.len() < 4 {
         return None;
     }
-    let v = ((buf[0] as u32) << 24)
-        | ((buf[1] as u32) << 16)
-        | ((buf[2] as u32) << 8)
+    let v = ((buf[0] as u32) << 24) | ((buf[1] as u32) << 16) | ((buf[2] as u32) << 8)
         | buf[3] as u32;
     *buf = &buf[4..];
     Some(v)
@@ -697,8 +699,7 @@ fn compute_aead_iv(packet_id: u32, hmac_key: &[u8], iv_len: usize) -> [u8; 12] {
     iv[2] = (packet_id >> 8) as u8;
     iv[3] = packet_id as u8;
     let copy_len = (iv_len - PACKET_ID_SIZE).min(hmac_key.len()).min(8);
-    iv[PACKET_ID_SIZE..PACKET_ID_SIZE + copy_len]
-        .copy_from_slice(&hmac_key[..copy_len]);
+    iv[PACKET_ID_SIZE..PACKET_ID_SIZE + copy_len].copy_from_slice(&hmac_key[..copy_len]);
     iv
 }
 
@@ -715,8 +716,7 @@ fn encrypt_data_packet(
     plaintext: &[u8],
 ) -> Vec<u8> {
     let iv = compute_aead_iv(packet_id, hmac_key, iv_len);
-    let opcode_byte =
-        ((opcodes::P_DATA_V1 as u32) << P_OPCODE_SHIFT | key_id as u32) as u8;
+    let opcode_byte = ((opcodes::P_DATA_V1 as u32) << P_OPCODE_SHIFT | key_id as u32) as u8;
     let mut aad = Vec::with_capacity(1 + PACKET_ID_SIZE);
     aad.push(opcode_byte);
     write_u32_be(&mut aad, packet_id);
@@ -824,11 +824,7 @@ fn build_key_source_message(cfg: &OvpnConfig) -> Vec<u8> {
     // IV_PROTO = 9 = DATA_V2(1) | TLS_KEY_EXPORT(8).
     let mut options = String::new();
     options.push_str("IV_PROTO=9\n");
-    let cipher_list: Vec<String> = cfg
-        .ciphers
-        .iter()
-        .map(|c| c.as_str().to_string())
-        .collect();
+    let cipher_list: Vec<String> = cfg.ciphers.iter().map(|c| c.as_str().to_string()).collect();
     options.push_str(&format!("IV_CIPHERS={}\n", cipher_list.join(",")));
     options.push_str("IV_MTU=1500\n");
     options.push_str("IV_TCPNL=1\n");
@@ -1038,8 +1034,14 @@ async fn handshake_tls(
     addr: &SocketAddr,
 ) -> Result<()> {
     // Send the initial hard-reset with the ClientHello.
-    flush_tls_writes(socket, conn, reliable, addr, opcodes::P_CONTROL_HARD_RESET_CLIENT_V2)
-        .await?;
+    flush_tls_writes(
+        socket,
+        conn,
+        reliable,
+        addr,
+        opcodes::P_CONTROL_HARD_RESET_CLIENT_V2,
+    )
+    .await?;
 
     let deadline = Instant::now() + Duration::from_secs(30);
     let mut handshake_buf = [0u8; 16384];

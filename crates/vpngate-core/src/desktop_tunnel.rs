@@ -2060,12 +2060,7 @@ fn stop_native_ovpn_tunnels() {
 /// Apply PUSH_REPLY directives (ifconfig, routes, redirect-gateway, DNS) to
 /// the TUN device using `ip` and the existing DNS helpers.
 #[cfg(target_os = "linux")]
-fn apply_ovpn_push_reply(
-    paths: &AppPaths,
-    dev: &str,
-    push: &PushReply,
-    dns_servers: &[String],
-) {
+fn apply_ovpn_push_reply(paths: &AppPaths, dev: &str, push: &PushReply, dns_servers: &[String]) {
     if !is_root_or_admin() {
         return;
     }
@@ -2179,9 +2174,8 @@ pub async fn connect_openvpn_native(
 
     // Create the TUN device.
     let tun_name = format!("vpngate{}", std::process::id() % 1000);
-    let tun_dev = TunDevice::open(&tun_name).map_err(|e| {
-        format!("TUN device creation failed: {e}")
-    })?;
+    let tun_dev =
+        TunDevice::open(&tun_name).map_err(|e| format!("TUN device creation failed: {e}"))?;
     let tun_file = crate::ovpn_engine::tun_file(&tun_dev);
 
     // Apply PUSH_REPLY routes and DNS.
@@ -2192,9 +2186,9 @@ pub async fn connect_openvpn_native(
     let mut tunnel_for_task = tunnel;
     let stop = Arc::new(AtomicBool::new(false));
     let stop_clone = stop.clone();
-    let tun_file_clone = tun_file.try_clone().map_err(|e| {
-        format!("TUN file clone failed: {e}")
-    })?;
+    let tun_file_clone = tun_file
+        .try_clone()
+        .map_err(|e| format!("TUN file clone failed: {e}"))?;
 
     let pump_handle = tokio::spawn(async move {
         let _ = pump_tun_to_ovpn(&tun_file_clone, &mut tunnel_for_task, &stop_clone).await;

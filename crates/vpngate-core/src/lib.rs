@@ -21,8 +21,8 @@ pub mod error;
 pub mod ikev1;
 pub mod ikev1_daemon;
 pub mod interactive_instance;
-pub mod ovpn_engine;
 pub mod native;
+pub mod ovpn_engine;
 pub mod parser;
 pub mod platform;
 pub mod profile;
@@ -64,11 +64,11 @@ pub use doh::{is_poisoned_ip, is_poisoned_ipv4, resolve_ipv4_via_cloudflare_doh}
 pub use error::{CoreError, Result};
 pub use ikev1::{L2tpVerifyOutcome, probe_tcp, sweep_ikev1_sa_responders, verify_l2tp_psk_vpn};
 pub use ikev1_daemon::{run_ikev1_crypto_self_test, run_ikev1_daemon};
-pub use ovpn_engine::{DataCipher, OvpnConfig, OvpnTunnel, PushReply};
 pub use interactive_instance::{
     InteractiveInstanceError, InteractiveInstanceGuard, acquire_interactive_instance,
     acquire_interactive_instances,
 };
+pub use ovpn_engine::{DataCipher, OvpnConfig, OvpnTunnel, PushReply};
 pub use parser::{
     OfficialMirrorSite, normalize_mirror_base_url, parse_sdise_csv_into, parse_vpngate_csv_into,
     parse_vpngate_html_into, parse_vpngate_mirror_sites_html,
