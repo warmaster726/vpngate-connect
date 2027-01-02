@@ -24,4 +24,7 @@ pub enum CoreError {
 
     #[error("Server {ip} does not provide an OpenVPN configuration")]
     MissingOpenVpnConfig { ip: String },
+
+    #[error("OpenVPN engine error: {0}")]
+    Ovpn(String),
 }

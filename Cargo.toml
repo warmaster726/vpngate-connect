@@ -12,7 +12,7 @@ exclude = ["web"]
 # Cargo crate SemVer (letter revisions like 0.4.0a live in assets/desktop-version.txt
 # and vpngate_core::PRODUCT_VERSION — Cargo itself cannot encode 0.4.0a).
 # Patch may exceed 9 (0.4.10, 0.4.15, …).
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT"
 repository = "https://github.com/warmaster726/vpngate-connect"
@@ -38,6 +38,11 @@ num-bigint = "0.4"
 rand = "0.8"
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls", "json", "gzip"] }
+ring = "0.17"
+rustls = "0.23"
+rustls-pki-types = "1.0"
+tokio-rustls = "0.26"
+webpki-roots = "1.0"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha1 = "0.10"
@@ -46,7 +51,7 @@ subtle = "2.6"
 tar = "0.4"
 tempfile = "3.20"
 thiserror = "2.0"
-tokio = { version = "1.43", features = ["rt-multi-thread", "net", "time", "sync", "fs", "process", "signal", "macros"] }
+tokio = { version = "1.43", features = ["rt-multi-thread", "net", "time", "sync", "fs", "process", "signal", "macros", "io-util"] }
 
 [workspace.lints.rust]
 unsafe_code = "allow"
