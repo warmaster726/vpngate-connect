@@ -1294,14 +1294,15 @@ mod tun {
     }
 
     // Helper: convert the raw fd to a tokio-compatible File.
-    pub fn tun_file(dev: &TunDevice) -> std::fs::File {
+    pub fn tun_file(dev: &TunDevice) -> tokio::fs::File {
         use std::os::unix::io::FromRawFd;
         // SAFETY: we own the fd and dup it so File and TunDevice can share it.
         let duped = unsafe { libc::dup(dev.fd) };
         if duped < 0 {
             panic!("failed to dup TUN fd: {}", std::io::Error::last_os_error());
         }
-        unsafe { std::fs::File::from_raw_fd(duped) }
+        let std_file = unsafe { std::fs::File::from_raw_fd(duped) };
+        tokio::fs::File::from_std(std_file)
     }
 }
 
@@ -1318,7 +1319,7 @@ pub use tun::{TunDevice, tun_file};
 /// TUN device.  Returns the number of packets pumped.
 #[cfg(target_os = "linux")]
 pub async fn pump_tun_to_ovpn(
-    tun: &std::fs::File,
+    tun: &tokio::fs::File,
     tunnel: &mut OvpnTunnel,
     stop: &Arc<AtomicBool>,
 ) -> Result<usize> {
