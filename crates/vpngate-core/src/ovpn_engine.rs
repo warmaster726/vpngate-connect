@@ -594,8 +594,7 @@ fn read_u32_be(buf: &mut &[u8]) -> Option<u32> {
         return None;
     }
     let v =
-        ((buf[0] as u32) << 24) | ((buf[1] as u32) << 16) | ((buf[2] as u32) << 8)
-            | buf[3] as u32;
+        ((buf[0] as u32) << 24) | ((buf[1] as u32) << 16) | ((buf[2] as u32) << 8) | buf[3] as u32;
     *buf = &buf[4..];
     Some(v)
 }
@@ -902,8 +901,8 @@ impl OvpnTunnel {
         )
         .await?;
 
-        let server_reply_bytes = recv_tls_app_data(&mut socket, &mut conn, &mut reliable, &addr)
-            .await?;
+        let server_reply_bytes =
+            recv_tls_app_data(&mut socket, &mut conn, &mut reliable, &addr).await?;
         let server_reply = parse_key_source_reply(&server_reply_bytes)?;
 
         // Phase 3: Derive data-channel keys via TLS-EKM exporter.
@@ -914,7 +913,11 @@ impl OvpnTunnel {
 
         // Determine the negotiated cipher from the server's PUSH_REPLY.
         let mut push_reply = PushReply::default();
-        let mut cipher = cfg.ciphers.first().copied().unwrap_or(DataCipher::Aes256Gcm);
+        let mut cipher = cfg
+            .ciphers
+            .first()
+            .copied()
+            .unwrap_or(DataCipher::Aes256Gcm);
 
         // The server's options string contains PUSH_REPLY and other IV_* lines.
         for line in server_reply.options.lines() {
@@ -984,10 +987,7 @@ impl OvpnTunnel {
     /// Read and decrypt one inbound IP packet. Returns `None` if no packet is
     /// available within the timeout, or if the packet is a control packet
     /// (which is processed internally).
-    pub async fn recv_ip_packet(
-        &mut self,
-        timeout: Duration,
-    ) -> io::Result<Option<Vec<u8>>> {
+    pub async fn recv_ip_packet(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
         let deadline = Instant::now() + timeout;
         loop {
             if self.is_stopped() {
