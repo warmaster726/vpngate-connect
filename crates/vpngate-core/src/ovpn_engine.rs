@@ -20,8 +20,8 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Write as _};
 use std::net::SocketAddr;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -354,9 +354,8 @@ impl OvpnConfig {
             ));
         }
 
-        let ca_der = extract_inline_pem(text, "ca").ok_or_else(|| {
-            CoreError::Ovpn("OVPN config missing <ca> certificate".into())
-        })?;
+        let ca_der = extract_inline_pem(text, "ca")
+            .ok_or_else(|| CoreError::Ovpn("OVPN config missing <ca> certificate".into()))?;
         let cert_der = extract_inline_pem(text, "cert");
         let key_der = extract_inline_pem(text, "key");
 
@@ -441,7 +440,8 @@ impl PushReply {
                 "route" => {
                     let parts: Vec<&str> = value.split_whitespace().collect();
                     if parts.len() >= 2 {
-                        out.routes.push((parts[0].to_string(), parts[1].to_string()));
+                        out.routes
+                            .push((parts[0].to_string(), parts[1].to_string()));
                     } else if parts.len() >= 1 {
                         out.routes.push((parts[0].to_string(), String::new()));
                     }
@@ -593,8 +593,9 @@ fn read_u32_be(buf: &mut &[u8]) -> Option<u32> {
     if buf.len() < 4 {
         return None;
     }
-    let v = ((buf[0] as u32) << 24) | ((buf[1] as u32) << 16) | ((buf[2] as u32) << 8)
-        | buf[3] as u32;
+    let v =
+        ((buf[0] as u32) << 24) | ((buf[1] as u32) << 16) | ((buf[2] as u32) << 8)
+            | buf[3] as u32;
     *buf = &buf[4..];
     Some(v)
 }
@@ -892,7 +893,14 @@ impl OvpnTunnel {
         // Phase 2: Key-method-2 exchange. Send our key-source message as TLS
         // application data, receive the server's reply, and derive keys.
         let key_source_msg = build_key_source_message(cfg);
-        send_tls_app_data(&mut socket, &mut conn, &mut reliable, &addr, &key_source_msg).await?;
+        send_tls_app_data(
+            &mut socket,
+            &mut conn,
+            &mut reliable,
+            &addr,
+            &key_source_msg,
+        )
+        .await?;
 
         let server_reply_bytes = recv_tls_app_data(&mut socket, &mut conn, &mut reliable, &addr)
             .await?;
