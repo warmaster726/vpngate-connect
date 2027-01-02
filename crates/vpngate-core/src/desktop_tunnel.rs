@@ -2206,7 +2206,7 @@ pub async fn connect_openvpn_native(
     let started = Instant::now();
     let mut tick = 0usize;
     while Instant::now() - started < Duration::from_secs(timeout_secs.max(20)) {
-        if !tunnel.is_stopped() {
+        if !stop.load(std::sync::atomic::Ordering::SeqCst) {
             // Check that the TUN interface is up.
             let interfaces = get_tun_interfaces();
             if interfaces.contains_key(&tun_dev.name) {

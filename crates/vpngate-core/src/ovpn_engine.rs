@@ -493,7 +493,7 @@ fn build_tls_config(cfg: &OvpnConfig) -> Result<ClientConfig> {
                 .with_client_auth_cert(cert_chain, key_der)
                 .map_err(|e| CoreError::Ovpn(format!("client auth cert: {e}")))?
         }
-        _ => builder,
+        _ => builder.with_no_client_auth(),
     };
 
     Ok(builder.build())
@@ -528,8 +528,7 @@ fn parse_private_key(der: &[u8]) -> Result<PrivateKeyDer<'static>> {
 fn random_bytes(n: usize) -> Vec<u8> {
     let mut buf = vec![0u8; n];
     let rng = ring::rand::SystemRandom::new();
-    let cc = ring::rand::SecureRandom::new(&rng);
-    cc.fill(&mut buf).expect("system random");
+    rng.fill(&mut buf).expect("system random");
     buf
 }
 
