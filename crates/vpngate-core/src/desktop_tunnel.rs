@@ -2042,8 +2042,9 @@ fn ensure_linux_openvpn_split_default(dev: &str) {
 /// Each entry holds an `Arc<AtomicBool>` stop flag that `cleanup_existing_vpn`
 /// can set to signal the pump loop to exit.
 #[cfg(target_os = "linux")]
-static NATIVE_OVPN_TUNNELS: std::sync::Mutex<std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>> =
-    std::sync::Mutex::new(std::collections::HashMap::new());
+static NATIVE_OVPN_TUNNELS: std::sync::Mutex<
+    std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
+> = std::sync::Mutex::new(std::collections::HashMap::new());
 
 /// Signal all active native OVPN pump loops to stop.
 #[cfg(target_os = "linux")]
@@ -3233,16 +3234,6 @@ async fn engage_candidates_body(
                     .await;
 
                     match ov_result {
-                        paths,
-                        srv,
-                        proto,
-                        &cfg.engine,
-                        &cfg.dns_servers,
-                        cfg.timeout_secs,
-                        &mut on_progress,
-                    )
-                    .await
-                    {
                         Ok((dev, backend)) => {
                             on_progress(ProgressEvent::Info(
                                 "  -> Tunnel up! Verifying end-to-end internet routing & egress IP ..."

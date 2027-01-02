@@ -502,12 +502,14 @@ fn build_tls_config(cfg: &OvpnConfig) -> Result<ClientConfig> {
 fn parse_private_key(der: &[u8]) -> Result<PrivateKeyDer<'static>> {
     let der_vec = der.to_vec();
     // Try PKCS#8 first (most common for modern keys).
-    if let Ok(k) = PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(der_vec.clone()))
+    if let Ok(k) =
+        PrivateKeyDer::Pkcs8(rustls::pki_types::PrivatePkcs8KeyDer::from(der_vec.clone()))
     {
         return Ok(k);
     }
     // Try PKCS#1 (RSA).
-    if let Ok(k) = PrivateKeyDer::Pkcs1(rustls::pki_types::PrivatePkcs1KeyDer::from(der_vec.clone()))
+    if let Ok(k) =
+        PrivateKeyDer::Pkcs1(rustls::pki_types::PrivatePkcs1KeyDer::from(der_vec.clone()))
     {
         return Ok(k);
     }
@@ -598,7 +600,8 @@ fn read_u32_be(buf: &mut &[u8]) -> Option<u32> {
 /// Wrap a TLS payload into a control packet with the reliable layer
 /// (header, session id, ACK array, packet id, payload).
 ///
-/// Wire format: `[opcode|keyid(1B)][session_id(8B)][ack_count(1B)][ack_pids(4B each)][remote_sid(8B)][packet_id(4B)][payload]`
+/// Wire format: `[opcode|keyid(1B)][session_id(8B)][ack_count(1B)]
+/// [ack_pids(4B each)][remote_sid(8B)][packet_id(4B)][payload]`
 fn wrap_control_packet(
     reliable: &mut ReliableState,
     opcode: u8,
@@ -1186,8 +1189,10 @@ mod tun {
     const IFF_TUN: u16 = 0x0001;
 
     /// TUNSETIFF ioctl request number: `_IOW('T', 202, int)`.
-    const TUNSETIFF: libc::c_ulong =
-        (1u64 << 30) | (('T' as u64) << 8) | (202u64 << 16) | (std::mem::size_of::<libc::c_int>() as u64);
+    const TUNSETIFF: libc::c_ulong = (1u64 << 30)
+        | (('T' as u64) << 8)
+        | (202u64 << 16)
+        | (std::mem::size_of::<libc::c_int>() as u64);
 
     /// Layout of `struct ifreq` for TUNSETIFF (only the name and flags fields
     /// we need).
@@ -1243,7 +1248,8 @@ mod tun {
 
             // Extract the actual interface name from the reply.
             let reply_name_len = strnlen(&ifreq.ifr_name, IFNAMSIZ);
-            let reply_name = String::from_utf8_lossy(&ifreq.ifr_name[..reply_name_len]).into_owned();
+            let reply_name =
+                String::from_utf8_lossy(&ifreq.ifr_name[..reply_name_len]).into_owned();
 
             // Set the file descriptor to non-blocking.
             let flags = unsafe { libc::fcntl(tun_fd, libc::F_GETFL) };
